@@ -193,6 +193,10 @@ async fn handle(ctx: &Ctx, quic: &quinn::Endpoint, request: Request) -> Result<R
             ctx.shelf_copy(item)?;
             Reply::Copied
         }
+        Request::ShelfEntries { item } => Reply::ShelfEntries(ctx.shelf_entries(item).await?),
+        Request::ShelfRead { item, file, offset, len } => {
+            Reply::ShelfBytes(ctx.shelf_read(item, &file, offset, len).await?)
+        }
         Request::Subscribe => bail!("Subscribe is handled before this point"),
     })
 }

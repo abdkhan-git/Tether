@@ -131,6 +131,13 @@ export interface ShelfItem {
   saved: boolean;
 }
 
+/** A look at a shelf item before saving it (`shelf::PreviewView`). */
+export type PreviewView =
+  | { kind: "folder"; entries: [string, number][] }
+  | { kind: "text"; text: string; size: number; truncated: boolean }
+  | { kind: "image"; dataUrl: string; size: number }
+  | { kind: "none"; size: number; reason: string };
+
 /** Files dropped on the window or picked: what became of each, by name. */
 export type DropView =
   | { state: "over" }
@@ -199,6 +206,7 @@ export const daemon = {
   shelfSave: (id: string) => invoke<string>("shelf_save", { id }),
   shelfShow: (id: string) => invoke<void>("shelf_show", { id }),
   shelfPick: (folder: boolean) => invoke<void>("shelf_pick", { folder }),
+  shelfPreview: (id: string, file: string | null) => invoke<PreviewView>("shelf_preview", { id, file }),
   onDrop: (f: (d: DropView) => void): Promise<UnlistenFn> => listen<DropView>("tether://drop", (e) => f(e.payload)),
   onEvent: (f: (e: DaemonEvent) => void): Promise<UnlistenFn> => listen<DaemonEvent>("tether://event", (e) => f(e.payload)),
   onLink: (f: (s: LinkState) => void): Promise<UnlistenFn> => listen<LinkState>("tether://link", (e) => f(e.payload)),

@@ -5536,6 +5536,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "auto-launch",
+ "base64 0.22.1",
  "dirs 7.0.0",
  "hex",
  "open",

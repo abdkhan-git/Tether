@@ -708,6 +708,16 @@ Mitigations:
     network path, which would send the user's credentials) and still there. The nine shelf
     commands are granted to the main window only; the palette and scratchpad are refused
     them by Tauri's ACL. Item ids from the page are checked in Rust; text is bounded there.
+  - Previews (milestone 4) show an item before anyone saves it, so they show content from
+    another device inside the app. What a file is comes from its first bytes, never its
+    name: PNG, JPEG, GIF, WebP and BMP are shown as images (decoded by the WebView as a
+    data: URL, which the CSP already allows; at most 25 MB); text (no NUL, UTF-8) is shown
+    as text through the clipboard's content engine, which renders React text, never HTML,
+    and masks secrets until revealed; everything else gets no preview. SVG and HTML are
+    text, never rendered. Nothing is run or opened. The daemon reads at most 1 MiB per
+    request (`ShelfRead`), only from files the item's verified manifest lists, fetching only
+    the chunks that cover the range, into the sealed store (they count towards the item,
+    under the same quota and 2 GB rule); nothing is written outside it.
 Limits: inline text 64 KiB; item 256 GiB; chunks 256 KiB to 4 MiB; manifest 3.5 MiB; names
   255 bytes; 32 path levels; blob answers bounded by their kind's maximum; 60 s per blob
   answer, 15 s to open a stream; window 16; 3 failures in a row before a peer is skipped.

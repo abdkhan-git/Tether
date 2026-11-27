@@ -563,6 +563,7 @@ fn main() {
             shelf::shelf_save,
             shelf::shelf_show,
             shelf::shelf_pick,
+            shelf::shelf_preview,
             copy_here,
             palette_shortcut,
             scratchpad_shortcut,

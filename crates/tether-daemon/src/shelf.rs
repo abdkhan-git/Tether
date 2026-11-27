@@ -40,7 +40,9 @@ use tether_core::shelf::{
     DEFAULT_TTL_MS, MAX_ENTRIES, MAX_INLINE_BYTES, MAX_ITEM_BYTES, MAX_MANIFEST_BYTES, PREFETCH_MAX_BYTES,
 };
 use tether_core::{Blob, DeviceId, Op, OpKind, ShelfItem};
-use tether_ipc::{Event, ShelfEntry, ShelfId, TransferState, MAX_SHELF_ITEMS, SHELF_PREVIEW_CHARS};
+use tether_ipc::{
+    Event, ShelfEntry, ShelfId, TransferState, MAX_SHELF_ENTRIES, MAX_SHELF_ITEMS, MAX_SHELF_READ, SHELF_PREVIEW_CHARS,
+};
 use tokio::sync::{broadcast, mpsc, Notify, Semaphore};
 use tracing::{debug, info, warn};
 
@@ -63,6 +65,8 @@ const GC_EVERY: Duration = Duration::from_secs(600);
 /// A transfer with nobody to ask gives up after this long; it resumes when a
 /// device connects.
 const STALL_LIMIT: Duration = Duration::from_secs(60);
+/// A preview waits this long for a device that has what it needs.
+const PREVIEW_LIMIT: Duration = Duration::from_secs(15);
 /// Progress events per transfer, at most one per this long.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// How often a running transfer checks the item is still on the shelf.
@@ -617,6 +621,70 @@ impl Ctx {
         Ok(target)
     }
 
+    /// The manifest of a file or folder item, fetched if need be (a preview).
+    async fn preview_manifest(&self, id: ShelfId) -> Result<([u8; 32], Arc<Manifest>)> {
+        let item = self.shelf_item(id)?;
+        if item.text.is_some() {
+            bail!("text and links are shown on the shelf itself");
+        }
+        let root = item.item.root;
+        let m = manifest_for(self, root, PREVIEW_LIMIT)
+            .await?
+            .ok_or_else(|| anyhow!("no connected device has that item right now"))?;
+        Ok((root, m))
+    }
+
+    /// The files of an item (path and size), for a preview.
+    pub async fn shelf_entries(&self, id: ShelfId) -> Result<Vec<(String, u64)>> {
+        let (_, m) = self.preview_manifest(id).await?;
+        Ok(m.entries.iter().take(MAX_SHELF_ENTRIES).map(|e| (e.path.clone(), e.size)).collect())
+    }
+
+    /// Bytes `offset..offset + len` of one file of an item, for a preview.
+    /// Fetches only the chunks covering that range (into the sealed store,
+    /// where they count towards the item); writes nothing anywhere else.
+    pub async fn shelf_read(&self, id: ShelfId, file: &str, offset: u64, len: u32) -> Result<Vec<u8>> {
+        let (root, m) = self.preview_manifest(id).await?;
+        let entry = m.entries.iter().find(|e| e.path == file).ok_or_else(|| anyhow!("that item has no such file"))?;
+        if offset >= entry.size || len == 0 {
+            return Ok(Vec::new());
+        }
+        let end = offset.saturating_add(u64::from(len.min(MAX_SHELF_READ))).min(entry.size);
+        let mut covering: Vec<(u64, ChunkRef)> = Vec::new();
+        let mut pos = 0u64;
+        for c in &entry.chunks {
+            let next = pos + u64::from(c.len);
+            if next > offset && pos < end {
+                covering.push((pos, *c));
+            }
+            if next >= end {
+                break;
+            }
+            pos = next;
+        }
+        let refs: Vec<ChunkRef> = covering.iter().map(|(_, c)| *c).collect();
+        let missing = refs.iter().any(|c| !self.shelf.store.has(Blob::Chunk, &c.hash));
+        if missing {
+            if !fetch_chunks(self, root, &refs, false, PREVIEW_LIMIT).await? {
+                bail!("no connected device has that part of the item right now");
+            }
+            self.emit(Event::ShelfChanged); // more of it is here now
+        }
+        let c = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity((end - offset) as usize);
+            for (start, chunk) in covering {
+                let bytes =
+                    c.shelf.store.get(Blob::Chunk, &chunk.hash).ok_or_else(|| anyhow!("a piece of it went missing"))?;
+                let from = offset.saturating_sub(start) as usize;
+                let to = ((end - start) as usize).min(bytes.len());
+                out.extend_from_slice(&bytes[from.min(to)..to]);
+            }
+            Ok(out)
+        })
+        .await?
+    }
+
     fn set_transfer(&self, root: [u8; 32], have: u64, total: u64, state: Option<TransferState>) {
         {
             let mut t = lock(&self.shelf.transfers);
@@ -688,30 +756,44 @@ async fn fetch_manifest(ctx: &Ctx, root: [u8; 32]) -> Option<Arc<Manifest>> {
     None
 }
 
-/// Fetch every missing chunk of `root`. `Ok(true)` when all of it is here,
-/// `Ok(false)` when nobody connected has what is missing (it resumes later).
-async fn transfer(ctx: &Ctx, root: [u8; 32]) -> Result<bool> {
+/// An item's manifest: from the store, or else from connected peers, waiting
+/// up to `limit` for one that has it. `None` if nobody did.
+async fn manifest_for(ctx: &Ctx, root: [u8; 32], limit: Duration) -> Result<Option<Arc<Manifest>>> {
     let mut events = ctx.events.subscribe();
     let started = Instant::now();
-    let manifest = loop {
+    loop {
         let local = {
             let c = ctx.clone();
             tokio::task::spawn_blocking(move || c.shelf.manifest(&root)).await?
         };
         if let Some(m) = local {
-            break m;
+            return Ok(Some(m));
         }
         if let Some(m) = fetch_manifest(ctx, root).await {
-            break m;
+            ctx.shelf_changed(); // the manifest is here: its chunks may be served
+            return Ok(Some(m));
         }
-        if started.elapsed() > STALL_LIMIT {
-            return Ok(false);
+        if started.elapsed() > limit {
+            return Ok(None);
         }
         wait_for_devices(&mut events, Duration::from_secs(5)).await;
-    };
-    let mut fetch: Fetch<DeviceId> =
-        Fetch::new(manifest.entries.iter().flat_map(|e| &e.chunks), |h| ctx.shelf.store.has(Blob::Chunk, h));
-    ctx.shelf_changed(); // the manifest is here: its chunks may be served
+    }
+}
+
+/// Fetch every missing chunk of `root`. `Ok(true)` when all of it is here,
+/// `Ok(false)` when nobody connected has what is missing (it resumes later).
+async fn transfer(ctx: &Ctx, root: [u8; 32]) -> Result<bool> {
+    let Some(manifest) = manifest_for(ctx, root, STALL_LIMIT).await? else { return Ok(false) };
+    let chunks: Vec<ChunkRef> = manifest.entries.iter().flat_map(|e| e.chunks.iter().copied()).collect();
+    fetch_chunks(ctx, root, &chunks, true, STALL_LIMIT).await
+}
+
+/// Fetch the chunks in `chunks` the store lacks, from every connected peer,
+/// through `tether_core::fetch::Fetch`. With `report`, progress goes out as
+/// `ShelfProgress` (a whole item's transfer); a preview's reads stay quiet.
+async fn fetch_chunks(ctx: &Ctx, root: [u8; 32], chunks: &[ChunkRef], report: bool, limit: Duration) -> Result<bool> {
+    let mut events = ctx.events.subscribe();
+    let mut fetch: Fetch<DeviceId> = Fetch::new(chunks, |h| ctx.shelf.store.has(Blob::Chunk, h));
     let (tx, mut rx) = mpsc::unbounded_channel::<(u64, Result<Option<Vec<u8>>>)>();
     let mut conns: HashMap<DeviceId, Connection> = HashMap::new();
     let (mut last_progress, mut last_live, mut stalled_since) = (Instant::now(), Instant::now(), None::<Instant>);
@@ -747,11 +829,13 @@ async fn transfer(ctx: &Ctx, root: [u8; 32]) -> Result<bool> {
         }
         if fetch.stalled() {
             let since = *stalled_since.get_or_insert_with(Instant::now);
-            if since.elapsed() > STALL_LIMIT {
+            if since.elapsed() > limit {
                 return Ok(false);
             }
-            let (have, total) = fetch.progress();
-            ctx.set_transfer(root, have, total, Some(TransferState::Waiting));
+            if report {
+                let (have, total) = fetch.progress();
+                ctx.set_transfer(root, have, total, Some(TransferState::Waiting));
+            }
             wait_for_devices(&mut events, Duration::from_secs(5)).await;
             continue;
         }
@@ -773,7 +857,7 @@ async fn transfer(ctx: &Ctx, root: [u8; 32]) -> Result<bool> {
                     Verdict::Forged => warn!("a device sent a chunk that is not what it was asked for; not asking it again"),
                     Verdict::Nothing => {}
                 }
-                if last_progress.elapsed() >= PROGRESS_EVERY {
+                if report && last_progress.elapsed() >= PROGRESS_EVERY {
                     last_progress = Instant::now();
                     let (have, total) = fetch.progress();
                     ctx.set_transfer(root, have, total, Some(TransferState::Fetching));

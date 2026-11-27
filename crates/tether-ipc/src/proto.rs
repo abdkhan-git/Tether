@@ -13,7 +13,7 @@ use tether_core::shelf::ShelfKind;
 use tether_core::{Delta, DeviceId, NoteRef, NoteRevision, Timestamp};
 
 /// Bumped on any change to the messages below; both ends must match.
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
 /// Largest request a client may send (a paste that fills a note: 256 KiB of text).
 pub const MAX_REQUEST_BYTES: usize = 320 << 10;
 /// Largest reply or event the daemon sends (one clipboard item can be 1 MiB).
@@ -160,6 +160,20 @@ pub enum Request {
     ShelfCopy {
         item: ShelfId,
     },
+    /// The files of a file or folder item (a single file is one entry with an
+    /// empty path), for a preview. Needs only the item's manifest.
+    ShelfEntries {
+        item: ShelfId,
+    },
+    /// Bytes of one file of an item, for a preview: at most
+    /// [`MAX_SHELF_READ`] from `offset`. Only the chunks covering the range
+    /// are fetched, nothing is written outside the shelf store.
+    ShelfRead {
+        item: ShelfId,
+        file: String,
+        offset: u64,
+        len: u32,
+    },
     /// Turn this connection into a stream of [`Event`]s.
     Subscribe,
 }
@@ -268,6 +282,9 @@ pub enum Reply {
     Saved {
         path: String,
     },
+    /// An item's files: relative path (empty for a single file) and size.
+    ShelfEntries(Vec<(String, u64)>),
+    ShelfBytes(Vec<u8>),
     Subscribed,
 }
 
@@ -275,6 +292,10 @@ pub enum Reply {
 pub const MAX_SHELF_ITEMS: usize = 500;
 /// Longest preview of a text item in a [`ShelfEntry`].
 pub const SHELF_PREVIEW_CHARS: usize = 280;
+/// Largest `ShelfRead`.
+pub const MAX_SHELF_READ: u32 = 1 << 20;
+/// Most entries a `ShelfEntries` reply lists.
+pub const MAX_SHELF_ENTRIES: usize = 2000;
 
 /// A shelf item: the device that added it and that operation's sequence number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -45,6 +45,7 @@
     "allow-shelf-copy",
     "allow-shelf-save",
     "allow-shelf-show",
-    "allow-shelf-pick"
+    "allow-shelf-pick",
+    "allow-shelf-preview"
   ]
 }

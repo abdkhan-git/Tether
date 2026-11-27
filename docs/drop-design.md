@@ -69,7 +69,7 @@ Like the scratchpad: a small always-on-top window on a shortcut (Alt+Shift+D), w
 1. **Done (2026-11-26):** Core: shelf operations, the shelf as a function of the log, manifests and safe names; simulator oracle.
 2. **Done (2026-11-27):** Core fetch scheduler and the simulator's chunk model; daemon chunk store (sealed), serving and fetching with resume, prefetch, garbage collection, quota; control protocol v9 and `tether shelf` in the CLI; saving out with the Mark of the Web. The Tauri commands moved to milestone 3, with the page that uses them.
 3. Files page: the shelf, drop in, take out, progress from real transfers (the page's sample data goes); the app commands.
-4. Floating shelf; pins and expiry in the UI; measured transfer speed and the cable-pull resume test between two machines.
+4. Preview without saving (owner, 2026-11-27: "what if I decide I don't want it after seeing it"): a split view on the Files page that fetches only what it shows. Then the floating shelf; drag out; measured transfer speed and the cable-pull resume test between two machines.
 
 ## Out of scope for the first version
 

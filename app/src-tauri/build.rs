@@ -45,6 +45,7 @@ const COMMANDS: &[&str] = &[
     "shelf_save",
     "shelf_show",
     "shelf_pick",
+    "shelf_preview",
 ];
 
 fn main() {

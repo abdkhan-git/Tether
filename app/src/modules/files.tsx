@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTether } from "@/data/store";
-import { haveOf, useShelf, type ShelfItem } from "@/data/shelf";
+import { haveOf, useShelf, type PreviewView, type ShelfItem } from "@/data/shelf";
+import { contentOf } from "@/lib/content/detect";
+import { Preview as ContentPreview } from "./clipboard/previews";
 import type { Device } from "@/data/types";
 import { bytes, eta, rate, timeAgo } from "@/lib/format";
 import { cn } from "@/lib/cn";
@@ -26,7 +28,7 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function ItemRow({ item, devices }: { item: ShelfItem; devices: Map<string, Device> }) {
+function ItemRow({ item, devices, selected, onOpen }: { item: ShelfItem; devices: Map<string, Device>; selected: boolean; onOpen: () => void }) {
   const { backend, progress } = useShelf();
   const { toast, backend: tether } = useTether();
   const [busy, setBusy] = useState(false);
@@ -56,21 +58,24 @@ function ItemRow({ item, devices }: { item: ShelfItem; devices: Map<string, Devi
     });
 
   return (
-    <motion.li layout="position" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring} className="rounded-[22px] border border-border bg-surface p-4">
+    <motion.li layout="position" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring} className={cn("rounded-[22px] border bg-surface p-4 transition-colors", selected ? "border-foreground/30" : "border-border")}>
       <div className="flex items-center gap-4">
-        <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
-          <Icon icon={kindIcon[item.kind]} size={20} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2.5">
-            <span className="truncate text-[15px] font-medium">{inline ? (item.preview ?? item.name) : item.name}</span>
-            {!inline && <span className="shrink-0 text-xs text-subtle">{bytes(item.size)}</span>}
-          </div>
-          <p className="mt-0.5 truncate text-[13px] text-muted-foreground">
-            {item.kind === "folder" ? "Folder · " : ""}
-            {from} · {timeAgo(item.addedMs)} · {item.pinned ? "pinned" : item.expiresMs ? leaves(item.expiresMs) : "stays"}
-          </p>
-        </div>
+        {/* Files and folders open a preview beside the list. */}
+        <button disabled={inline} onClick={onOpen} title={inline ? undefined : "Preview without saving"} className="flex min-w-0 flex-1 items-center gap-4 rounded-2xl text-left disabled:cursor-default enabled:hover:opacity-80">
+          <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+            <Icon icon={kindIcon[item.kind]} size={20} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-2.5">
+              <span className="truncate text-[15px] font-medium">{inline ? (item.preview ?? item.name) : item.name}</span>
+              {!inline && <span className="shrink-0 text-xs text-subtle">{bytes(item.size)}</span>}
+            </span>
+            <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">
+              {item.kind === "folder" ? "Folder · " : ""}
+              {from} · {timeAgo(item.addedMs)} · {item.pinned ? "pinned" : item.expiresMs ? leaves(item.expiresMs) : "stays"}
+            </span>
+          </span>
+        </button>
 
         <div className="flex shrink-0 items-center gap-1.5">
           {item.kind === "link" && item.preview && (
@@ -123,6 +128,83 @@ function ItemRow({ item, devices }: { item: ShelfItem; devices: Map<string, Devi
   );
 }
 
+/** Most text run through the content engine (highlighting, tables); more is shown plain. */
+const DETECT_MAX = 64 << 10;
+
+/**
+ * A look at a file or folder without saving it. Only what is shown is fetched
+ * (the start of a text file, a whole image up to 25 MB, a folder's list), into
+ * Tether's sealed store; nothing lands in Downloads. Everything here came from
+ * another device: text is shown as text, never run or rendered as HTML.
+ */
+function PreviewPane({ item, devices, onClose }: { item: ShelfItem; devices: Map<string, Device>; onClose: () => void }) {
+  const { backend } = useShelf();
+  const [file, setFile] = useState<string | null>(null);
+  const [view, setView] = useState<PreviewView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const author = devices.get(item.author);
+  const from = author?.isMe ? "this device" : (author?.name ?? "another device");
+
+  useEffect(() => setFile(null), [item.id]);
+  useEffect(() => {
+    let live = true;
+    setView(null);
+    setError(null);
+    backend.preview(item.id, file).then(
+      (v) => live && setView(v),
+      (e) => live && setError(errorText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [backend, item.id, file]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const content = useMemo(() => (view?.kind === "text" && view.text.length <= DETECT_MAX ? contentOf(view.text) : null), [view]);
+
+  return (
+    <motion.aside initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring} className="sticky top-24 flex max-h-[calc(100vh-8rem)] min-h-[320px] flex-col overflow-hidden rounded-[22px] border border-border bg-surface" aria-label="Preview">
+      <header className="flex items-center gap-2 border-b border-border px-4 py-3">
+        {file !== null && item.kind === "folder" && <IconButton icon={icons.chevronRight} className="rotate-180" label="Back to the folder" onClick={() => setFile(null)} />}
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium">{file ? file.split("/").pop() : item.name}</p>
+          <p className="truncate text-xs text-muted-foreground">{file ? `${item.name}/${file}` : `From ${from} · ${bytes(item.size)}`}</p>
+        </div>
+        <IconButton icon={icons.close} label="Close the preview (Esc)" onClick={onClose} />
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        {!error && !view && <p className="text-sm text-muted-foreground">Getting a look from {from}… only what is shown is fetched.</p>}
+        {view?.kind === "folder" && (
+          <ul className="flex flex-col">
+            {view.entries.map(([path, size]) => (
+              <li key={path}>
+                <button onClick={() => setFile(path)} className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left text-sm hover:bg-muted">
+                  <Icon icon={icons.file} size={16} className="shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{path}</span>
+                  <span className="shrink-0 text-xs text-subtle">{bytes(size)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {view?.kind === "text" && (
+          <>
+            {content ? <ContentPreview content={content} text={view.text} /> : <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">{view.text}</pre>}
+            {view.truncated && <p className="mt-3 text-xs text-subtle">Showing the first {bytes(view.text.length)} of {bytes(view.size)}. Save it to see all of it.</p>}
+          </>
+        )}
+        {view?.kind === "image" && <img src={view.dataUrl} alt={file ?? item.name} className="mx-auto max-h-[70vh] max-w-full rounded-xl object-contain" />}
+        {view?.kind === "none" && <p className="text-sm text-muted-foreground">{view.reason}</p>}
+      </div>
+    </motion.aside>
+  );
+}
+
 function AddText() {
   const { backend } = useShelf();
   const { toast } = useTether();
@@ -151,6 +233,7 @@ function FilesView() {
   const { items, loaded, error, dragging, adding, backend, dismiss, refresh } = useShelf();
   const { devices, toast } = useTether();
   const [browserDrag, setBrowserDrag] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
   const byId = useMemo(() => new Map(devices.map((d) => [d.id, d])), [devices]);
 
   useEffect(() => {
@@ -169,7 +252,7 @@ function FilesView() {
         onDrop: (e: DragEvent) => {
           e.preventDefault();
           setBrowserDrag(false);
-          backend.dropPreview?.(Array.from(e.dataTransfer.files).map((f) => ({ name: f.name, size: f.size })));
+          backend.dropPreview?.(Array.from(e.dataTransfer.files));
         },
       }
     : {};
@@ -178,6 +261,8 @@ function FilesView() {
   const pick = (folder: boolean) => backend.pick(folder).catch((e) => toast("Could not open the file picker", errorText(e)));
   const files = items.filter((i) => i.kind === "file" || i.kind === "folder");
   const notes = items.filter((i) => i.kind === "text" || i.kind === "link");
+  // The item in the preview pane, while it is still on the shelf.
+  const previewed = files.find((i) => i.id === selected) ?? null;
 
   return (
     <div {...previewDrop} className="relative min-h-[60vh]">
@@ -230,31 +315,34 @@ function FilesView() {
           <EmptyState title="The shelf is empty" hint="Drop files anywhere on this window, or add text above. Your other devices see them at once." />
         </Card>
       ) : (
-        <div className="flex flex-col gap-10">
-          {files.length > 0 && (
-            <section>
-              <SectionLabel>Files and folders</SectionLabel>
-              <ul className="flex flex-col gap-3">
-                <AnimatePresence initial={false}>
-                  {files.map((i) => (
-                    <ItemRow key={i.id} item={i} devices={byId} />
-                  ))}
-                </AnimatePresence>
-              </ul>
-            </section>
-          )}
-          {notes.length > 0 && (
-            <section>
-              <SectionLabel>Text and links</SectionLabel>
-              <ul className="flex flex-col gap-3">
-                <AnimatePresence initial={false}>
-                  {notes.map((i) => (
-                    <ItemRow key={i.id} item={i} devices={byId} />
-                  ))}
-                </AnimatePresence>
-              </ul>
-            </section>
-          )}
+        <div className={cn("grid items-start gap-6", previewed ? "grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]" : "grid-cols-1")}>
+          <div className="flex flex-col gap-10">
+            {files.length > 0 && (
+              <section>
+                <SectionLabel>Files and folders</SectionLabel>
+                <ul className="flex flex-col gap-3">
+                  <AnimatePresence initial={false}>
+                    {files.map((i) => (
+                      <ItemRow key={i.id} item={i} devices={byId} selected={i.id === previewed?.id} onOpen={() => setSelected(i.id === selected ? null : i.id)} />
+                    ))}
+                  </AnimatePresence>
+                </ul>
+              </section>
+            )}
+            {notes.length > 0 && (
+              <section>
+                <SectionLabel>Text and links</SectionLabel>
+                <ul className="flex flex-col gap-3">
+                  <AnimatePresence initial={false}>
+                    {notes.map((i) => (
+                      <ItemRow key={i.id} item={i} devices={byId} selected={false} onOpen={() => {}} />
+                    ))}
+                  </AnimatePresence>
+                </ul>
+              </section>
+            )}
+          </div>
+          <AnimatePresence>{previewed && <PreviewPane key={previewed.id} item={previewed} devices={byId} onClose={() => setSelected(null)} />}</AnimatePresence>
         </div>
       )}
 

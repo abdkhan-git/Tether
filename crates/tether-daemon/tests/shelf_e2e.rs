@@ -176,6 +176,88 @@ async fn asking_for_an_item_fetches_it_and_reports_the_end() {
     let _ = std::fs::remove_dir_all(&input);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preview_fetches_only_what_it_shows() {
+    let (mut a, ctl_a) = Daemon::with_control("alpha");
+    let (mut b, ctl_b) = Daemon::with_control("bravo");
+    common::pair(&mut b, &mut a);
+    let (mut ca, mut cb) = (client(&ctl_a).await, client(&ctl_b).await);
+    // Paused, B fetches nothing ahead: whatever arrives is the preview's doing.
+    cb.request(&Request::SetPaused { paused: true }).await.unwrap();
+    let input = temp("peek");
+    let data = noise(6 << 20, 11);
+    std::fs::write(input.join("video.bin"), &data).unwrap();
+    std::fs::create_dir_all(input.join("album").join("2026")).unwrap();
+    std::fs::write(input.join("album").join("cover.txt"), b"hello").unwrap();
+    std::fs::write(input.join("album").join("2026").join("a.bin"), noise(1000, 3)).unwrap();
+    let path = |p: PathBuf| p.to_string_lossy().into_owned();
+    let file = add(&mut ca, Request::ShelfAddPath { path: path(input.join("video.bin")) }).await;
+    let album = add(&mut ca, Request::ShelfAddPath { path: path(input.join("album")) }).await;
+    wait_for_shelf(&mut cb, Duration::from_secs(10), |l| l.iter().any(|i| i.id == album)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        shelf(&mut cb).await.iter().find(|i| i.id == file).unwrap().have,
+        0,
+        "nothing fetched ahead while paused"
+    );
+
+    let entries = |r: Reply| match r {
+        Reply::ShelfEntries(e) => e,
+        other => panic!("unexpected {other:?}"),
+    };
+    let bytes = |r: Reply| match r {
+        Reply::ShelfBytes(b) => b,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(entries(cb.request(&Request::ShelfEntries { item: file }).await.unwrap()), [(String::new(), 6 << 20)]);
+    assert_eq!(
+        entries(cb.request(&Request::ShelfEntries { item: album }).await.unwrap()),
+        [("cover.txt".to_string(), 5), ("2026/a.bin".to_string(), 1000)]
+    );
+
+    // The start of the file, then a slice from its middle.
+    let head =
+        bytes(cb.request(&Request::ShelfRead { item: file, file: String::new(), offset: 0, len: 4096 }).await.unwrap());
+    assert_eq!(head, data[..4096]);
+    // The start of a file needs its first chunk only (256 KiB to 4 MiB of a 6 MiB file).
+    let have = shelf(&mut cb).await.iter().find(|i| i.id == file).unwrap().have;
+    assert!(
+        have > 0 && have <= u64::from(tether_core::shelf::CHUNK_MAX) && have < 6 << 20,
+        "showing the start fetched {have} bytes"
+    );
+    let mid = 3 << 20;
+    let slice = bytes(
+        cb.request(&Request::ShelfRead { item: file, file: String::new(), offset: mid as u64, len: 300_000 })
+            .await
+            .unwrap(),
+    );
+    assert_eq!(slice, data[mid..mid + 300_000]);
+    let over = bytes(
+        cb.request(&Request::ShelfRead { item: file, file: String::new(), offset: (6 << 20) - 10, len: 4096 })
+            .await
+            .unwrap(),
+    );
+    assert_eq!(over, data[(6 << 20) - 10..], "a read past the end stops at the end");
+    let past = bytes(
+        cb.request(&Request::ShelfRead { item: file, file: String::new(), offset: 7 << 20, len: 10 }).await.unwrap(),
+    );
+    assert!(past.is_empty());
+    let capped = bytes(
+        cb.request(&Request::ShelfRead { item: file, file: String::new(), offset: 0, len: u32::MAX }).await.unwrap(),
+    );
+    assert_eq!(capped.len(), tether_ipc::MAX_SHELF_READ as usize, "reads are capped");
+    let inner = bytes(
+        cb.request(&Request::ShelfRead { item: album, file: "cover.txt".into(), offset: 0, len: 100 }).await.unwrap(),
+    );
+    assert_eq!(inner, b"hello");
+    assert!(cb
+        .request(&Request::ShelfRead { item: album, file: "../secret".into(), offset: 0, len: 10 })
+        .await
+        .is_err());
+
+    let _ = std::fs::remove_dir_all(&input);
+}
+
 /// Removes a persistent test profile (keys and data) when dropped, even when
 /// the test panics.
 struct Forget(String);

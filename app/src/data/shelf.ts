@@ -5,10 +5,10 @@
 // without the app.
 
 import { create } from "zustand";
-import { daemon, errorText, inDesktopApp, type DropView, type ShelfItem } from "./daemon";
+import { daemon, errorText, inDesktopApp, type DropView, type PreviewView, type ShelfItem } from "./daemon";
 import * as mock from "./mock";
 
-export type { ShelfItem };
+export type { PreviewView, ShelfItem };
 
 /** Everything the Files page asks of whoever holds the shelf. */
 export interface ShelfBackend {
@@ -26,8 +26,10 @@ export interface ShelfBackend {
   show(id: string): Promise<void>;
   /** Choose files (or a folder) in the native dialog. */
   pick(folder: boolean): Promise<void>;
+  /** A look at a file or folder without saving it; `file` names a file inside a folder. */
+  preview(id: string, file: string | null): Promise<PreviewView>;
   /** Files dropped in the browser preview (the app takes drops in Rust). */
-  dropPreview?(files: { name: string; size: number }[]): void;
+  dropPreview?(files: File[]): void;
 }
 
 /** A transfer's latest progress, from events (between list refreshes). */
@@ -78,6 +80,7 @@ const liveShelf: ShelfBackend = {
   save: (id) => daemon.shelfSave(id),
   show: (id) => daemon.shelfShow(id),
   pick: (folder) => daemon.shelfPick(folder),
+  preview: (id, file) => daemon.shelfPreview(id, file),
 };
 
 // --- The browser preview ---
@@ -158,26 +161,130 @@ const previewShelf: ShelfBackend = {
   },
   async copy() {},
   async save(id) {
+    downloadPreview(id);
     previewItems = previewItems.map((i) => (i.id === id ? { ...i, saved: true } : i));
     useShelf.getState().changed();
     return previewItems.find((i) => i.id === id)?.name ?? "item";
   },
   async show() {},
-  async pick() {
-    previewShelf.dropPreview?.([{ name: "picked-file.txt", size: 12_000 }]);
+  preview: (id, file) => previewOf(id, file),
+  // The browser's own file picker stands in for the native dialog the app opens from Rust.
+  pick(folder) {
+    return new Promise<void>((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.multiple = true;
+      if (folder) input.webkitdirectory = true;
+      input.style.display = "none";
+      input.addEventListener("change", () => {
+        const files = Array.from(input.files ?? []);
+        if (folder && files.length) addPreviewFolder(files);
+        else previewShelf.dropPreview?.(files);
+        input.remove();
+        resolve();
+      });
+      input.addEventListener("cancel", () => {
+        input.remove();
+        resolve();
+      });
+      document.body.appendChild(input);
+      input.click();
+    });
   },
   dropPreview(files) {
     for (const f of files) {
-      const id = `${ME}:${nextSeq++}`;
-      previewItems = [
-        { id, author: ME, kind: "file", name: f.name, size: f.size, root: id, preview: null, addedMs: Date.now(), pinned: false, expiresMs: Date.now() + 7 * DAY, have: f.size, transfer: null, reason: null, saved: false },
-        ...previewItems,
-      ];
+      const id = addPreviewItem("file", f.name, f.size);
+      previewFiles.set(id, f);
       useShelf.getState().onDrop({ state: "added", name: f.name, id });
     }
     useShelf.getState().changed();
   },
 };
+
+/** Files picked or dropped in the preview, so Save can hand them back as a download. */
+const previewFiles = new Map<string, File>();
+
+/** The image type a file's first bytes announce (the same rule as the app's Rust). */
+export function imageType(b: Uint8Array): string | null {
+  const at = (i: number, ...v: number[]) => v.every((x, j) => b[i + j] === x);
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (at(0, 0x47, 0x49, 0x46, 0x38) && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) return "image/gif";
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+  if (at(0, 0x42, 0x4d) && b.length > 26) return "image/bmp";
+  return null;
+}
+
+/** Text: no NUL bytes and UTF-8 (a character cut off at the end is fine). */
+export function isText(b: Uint8Array): boolean {
+  if (b.includes(0)) return false;
+  for (let cut = 0; cut < 4 && cut <= b.length; cut++) {
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(0, b.length - cut));
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+async function previewOf(id: string, file: string | null): Promise<PreviewView> {
+  const picked = previewFiles.get(id);
+  if (picked) {
+    const head = new Uint8Array(await picked.slice(0, 65_536).arrayBuffer());
+    const image = imageType(head);
+    if (image) {
+      const url = await new Promise<string>((resolve) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.readAsDataURL(new Blob([picked], { type: image }));
+      });
+      return { kind: "image", dataUrl: url, size: picked.size };
+    }
+    if (isText(head)) {
+      const text = await picked.slice(0, 262_144).text();
+      return { kind: "text", text, size: picked.size, truncated: picked.size > 262_144 };
+    }
+    return { kind: "none", size: picked.size, reason: "There is no preview for this kind of file. Save it to open it." };
+  }
+  const item = previewItems.find((i) => i.id === id);
+  if (item?.kind === "folder" && file === null) {
+    return { kind: "folder", entries: [["brand/logo.txt", 1_204], ["brand/colours.json", 412], ["screens/home.txt", 2_310]] };
+  }
+  const sampleText: Record<string, string> = {
+    "brand/colours.json": '{\n  "graphite": "#0f0f11",\n  "paper": "#f5f5f7",\n  "signal": { "connected": "#30d158", "destructive": "#ff453a" }\n}\n',
+  };
+  const text = (file && sampleText[file]) ?? `Sample contents of ${file ?? item?.name ?? "this item"}.\n\nIn the app, this is the start of the real file, fetched from the device that has it.\n`;
+  return { kind: "text", text, size: text.length, truncated: false };
+}
+
+function addPreviewItem(kind: ShelfItem["kind"], name: string, size: number): string {
+  const id = `${ME}:${nextSeq++}`;
+  previewItems = [
+    { id, author: ME, kind, name, size, root: id, preview: null, addedMs: Date.now(), pinned: false, expiresMs: Date.now() + 7 * DAY, have: size, transfer: null, reason: null, saved: false },
+    ...previewItems,
+  ];
+  return id;
+}
+
+/** A picked folder becomes one folder item, named after its top folder. */
+function addPreviewFolder(files: File[]) {
+  const top = files[0].webkitRelativePath.split("/")[0] || "folder";
+  const id = addPreviewItem("folder", top, files.reduce((n, f) => n + f.size, 0));
+  useShelf.getState().onDrop({ state: "added", name: top, id });
+  useShelf.getState().changed();
+}
+
+/** In the preview, Save downloads a picked file through the browser. */
+function downloadPreview(id: string) {
+  const file = previewFiles.get(id);
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
 
 // --- The store ---
 

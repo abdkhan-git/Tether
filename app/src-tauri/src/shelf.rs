@@ -257,6 +257,110 @@ pub async fn shelf_pick(app: AppHandle, folder: bool) -> Res<()> {
     Ok(())
 }
 
+// --- Previews ---
+
+/// Most text shown in a preview.
+const PREVIEW_TEXT: u32 = 256 << 10;
+/// Largest image shown in a preview (it is fetched whole).
+const PREVIEW_IMAGE: u64 = 25 << 20;
+/// Bytes read to decide what a file is.
+const SNIFF: u32 = 64 << 10;
+
+/// What the page shows for an item before anyone saves it. Everything in it
+/// came from another device: text is shown as text (never HTML), images only
+/// in formats recognised by their first bytes (never SVG), nothing is run.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PreviewView {
+    /// A folder: its files (path inside it, size).
+    #[serde(rename_all = "camelCase")]
+    Folder { entries: Vec<(String, u64)> },
+    #[serde(rename_all = "camelCase")]
+    Text { text: String, size: u64, truncated: bool },
+    #[serde(rename_all = "camelCase")]
+    Image { data_url: String, size: u64 },
+    /// Nothing to show (a binary file, or an image too large to fetch for a look).
+    #[serde(rename_all = "camelCase")]
+    None { size: u64, reason: String },
+}
+
+/// The image type a file's first bytes announce, if any we show.
+pub fn image_type(head: &[u8]) -> Option<&'static str> {
+    match head {
+        [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        [b'B', b'M', ..] if head.len() > 26 => Some("image/bmp"),
+        _ => None,
+    }
+}
+
+/// Text: no NUL bytes, and UTF-8 apart from a character cut off at the end.
+pub fn is_text(head: &[u8]) -> bool {
+    if head.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none() && head.len() - e.valid_up_to() < 4,
+    }
+}
+
+async fn read(link: &Link, item: ShelfId, file: &str, offset: u64, len: u32) -> Res<Vec<u8>> {
+    let req = Request::ShelfRead { item, file: file.to_string(), offset, len };
+    match link.call_alone(req).await? {
+        Reply::ShelfBytes(b) => Ok(b),
+        r => Err(unexpected(r)),
+    }
+}
+
+/// A look at a file or folder item without saving it: a folder's files, or
+/// one file's text or image. `file` names a file inside a folder.
+#[tauri::command]
+pub async fn shelf_preview(link: State<'_, Arc<Link>>, id: String, file: Option<String>) -> Res<PreviewView> {
+    use base64::Engine;
+    let item = parse_id(&id)?;
+    let entries = match link.call_alone(Request::ShelfEntries { item }).await? {
+        Reply::ShelfEntries(e) => e,
+        r => return Err(unexpected(r)),
+    };
+    let single = entries.len() == 1 && entries[0].0.is_empty();
+    let (name, size) = match (&file, single) {
+        (None, true) => entries[0].clone(),
+        (None, false) => return Ok(PreviewView::Folder { entries }),
+        (Some(f), _) => entries.iter().find(|(p, _)| p == f).cloned().ok_or("that item has no such file")?,
+    };
+    let head = read(&link, item, &name, 0, SNIFF).await?;
+    if let Some(mime) = image_type(&head) {
+        if size > PREVIEW_IMAGE {
+            return Ok(PreviewView::None { size, reason: "This image is too large to show without saving it.".into() });
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        while (bytes.len() as u64) < size {
+            let part = read(&link, item, &name, bytes.len() as u64, ipc::MAX_SHELF_READ).await?;
+            if part.is_empty() {
+                break;
+            }
+            bytes.extend_from_slice(&part);
+        }
+        let data_url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+        return Ok(PreviewView::Image { data_url, size });
+    }
+    if is_text(&head) {
+        let mut bytes = head;
+        if size > bytes.len() as u64 {
+            let more =
+                read(&link, item, &name, bytes.len() as u64, PREVIEW_TEXT.saturating_sub(bytes.len() as u32)).await?;
+            bytes.extend_from_slice(&more);
+        }
+        bytes.truncate(PREVIEW_TEXT as usize);
+        let truncated = size > bytes.len() as u64;
+        return Ok(PreviewView::Text { text: String::from_utf8_lossy(&bytes).into_owned(), size, truncated });
+    }
+    Ok(PreviewView::None { size, reason: "There is no preview for this kind of file. Save it to open it.".into() })
+}
+
 // --- Files from the operating system ---
 
 /// Put files the operating system handed over (a drop, a pick) on the shelf,
@@ -313,6 +417,22 @@ mod tests {
         ] {
             assert!(parse_id(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn previews_trust_the_bytes_not_the_name() {
+        assert_eq!(image_type(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+        assert_eq!(image_type(b"\xFF\xD8\xFF\xE0"), Some("image/jpeg"));
+        assert_eq!(image_type(b"GIF89a"), Some("image/gif"));
+        assert_eq!(image_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(image_type(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>"), None, "SVG is shown as text");
+        assert_eq!(image_type(b"<html><img src=x onerror=alert(1)>"), None);
+        assert_eq!(image_type(b"BM"), None, "too short to be a bitmap");
+        assert!(is_text(b"<svg><script>alert(1)</script></svg>"));
+        assert!(is_text("caf\u{e9}".as_bytes()));
+        assert!(is_text(&"\u{e9}".as_bytes()[..1]), "a character cut off at the end of the sniffed bytes");
+        assert!(!is_text(b"MZ\x90\0\x03"), "an executable is not text");
+        assert!(!is_text(b"\xff\xfe\xfd\xfc\xfb text"));
     }
 
     #[test]

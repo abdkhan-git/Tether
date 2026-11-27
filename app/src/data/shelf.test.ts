@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { haveOf, useShelf, type ShelfItem } from "./shelf";
+import { haveOf, imageType, isText, useShelf, type ShelfItem } from "./shelf";
 
 const item = (have: number, transfer: ShelfItem["transfer"] = null): ShelfItem => ({
   id: "a:1",
@@ -47,5 +47,24 @@ describe("the shelf store", () => {
     expect(s().adding).toEqual([]);
     s().onDrop({ state: "leave" });
     expect(s().dragging).toBe(false);
+  });
+});
+
+describe("previews", () => {
+  const bytes = (s: string | number[]) => (typeof s === "string" ? new TextEncoder().encode(s) : new Uint8Array(s));
+  it("trust the bytes, not the name", () => {
+    expect(imageType(bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]))).toBe("image/png");
+    expect(imageType(bytes([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg");
+    expect(imageType(bytes("GIF89a"))).toBe("image/gif");
+    expect(imageType(bytes("RIFF\0\0\0\0WEBPVP8 "))).toBe("image/webp");
+    expect(imageType(bytes('<svg xmlns="http://www.w3.org/2000/svg"><script>'))).toBeNull();
+    expect(imageType(bytes("BM"))).toBeNull();
+  });
+  it("show text only when it is text", () => {
+    expect(isText(bytes("<svg><script>alert(1)</script></svg>"))).toBe(true);
+    expect(isText(bytes("café"))).toBe(true);
+    expect(isText(bytes("é").subarray(0, 1))).toBe(true);
+    expect(isText(bytes([0x4d, 0x5a, 0x90, 0, 3]))).toBe(false);
+    expect(isText(bytes([0xff, 0xfe, 0xfd, 0xfc, 0xfb, 0x20]))).toBe(false);
   });
 });
