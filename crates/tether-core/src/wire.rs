@@ -49,7 +49,29 @@ pub enum Message {
     PairDone,
     /// Pairing refused. Deliberately carries no reason.
     PairFailed,
+
+    /// Drop: ask for a shelf item's manifest (named by its root) or one of its
+    /// chunks (named by its hash). The answer is not a `Message`: the stream
+    /// carries [`BLOB_HERE`] and the raw bytes, or [`BLOB_NOT_HERE`] alone, so
+    /// a 4 MiB chunk needs no framing and is checked against its hash, not
+    /// decoded. Served only for items on the shelf, only to active members.
+    GetBlob {
+        blob: Blob,
+        hash: [u8; 32],
+    },
 }
+
+/// What a [`Message::GetBlob`] asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Blob {
+    Manifest,
+    Chunk,
+}
+
+/// First byte of a blob answer: the bytes follow.
+pub const BLOB_HERE: u8 = 1;
+/// First byte of a blob answer: this device will not serve it.
+pub const BLOB_NOT_HERE: u8 = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -101,7 +123,7 @@ impl Message {
         match self {
             Message::Hello { name, vv } => name.len() <= MAX_NAME_BYTES && vv.len() <= MAX_VV_ENTRIES,
             Message::Ops { ops, .. } => ops.len() <= MAX_OPS_PER_MESSAGE && ops.iter().all(op_within_limits),
-            Message::Ack { .. } | Message::PairDone | Message::PairFailed => true,
+            Message::Ack { .. } | Message::PairDone | Message::PairFailed | Message::GetBlob { .. } => true,
             Message::PairStart { spake } => spake.len() == SPAKE_MSG_BYTES,
             Message::PairReply { spake, name, .. } => spake.len() == SPAKE_MSG_BYTES && name.len() <= MAX_NAME_BYTES,
             Message::PairConfirm { name, .. } => name.len() <= MAX_NAME_BYTES,
@@ -132,6 +154,8 @@ mod tests {
             Message::PairConfirm { confirm: [4; 32], name: "mac".into() },
             Message::PairDone,
             Message::PairFailed,
+            Message::GetBlob { blob: Blob::Chunk, hash: [7; 32] },
+            Message::GetBlob { blob: Blob::Manifest, hash: [8; 32] },
         ] {
             assert_eq!(Message::decode(&msg.encode()).unwrap(), msg);
         }

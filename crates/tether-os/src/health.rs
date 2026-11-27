@@ -7,9 +7,21 @@
 //! macOS reports none yet.
 
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sysinfo::{Disks, Networks, RefreshKind, System};
+
+/// Free and total bytes on the disk that holds `path` (the mount point that
+/// is its longest prefix), or `None` if no disk is found. Blocking for a few
+/// milliseconds: call it off the async runtime.
+pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    let disks = Disks::new_with_refreshed_list().ok()?;
+    disks
+        .iter()
+        .filter(|d| path.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| (d.available_space().min(d.total_space()), d.total_space()))
+}
 
 /// One reading.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -177,5 +189,11 @@ mod tests {
         if let Some((percent, _)) = r.battery {
             assert!(percent <= 100);
         }
+    }
+
+    #[test]
+    fn the_disk_of_a_folder_is_found() {
+        let (free, total) = disk_space(&std::env::temp_dir()).expect("the temp folder is on a disk");
+        assert!(total > 0 && free <= total);
     }
 }

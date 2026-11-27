@@ -70,9 +70,11 @@ impl fmt::Debug for DbKey {
 
 /// Where a sealed value lives. Bound into its associated data.
 #[derive(Clone, Copy)]
-enum Slot {
+pub(crate) enum Slot {
     Meta(&'static str),
     Op(i64),
+    /// A shelf blob in the chunk store (`chunks.rs`), named by its hash.
+    Blob(tether_core::Blob, [u8; 32]),
 }
 
 impl Slot {
@@ -87,6 +89,13 @@ impl Slot {
                 aad.extend_from_slice(b"\0ops\0");
                 aad.extend_from_slice(&id.to_le_bytes());
             }
+            Slot::Blob(blob, hash) => {
+                aad.extend_from_slice(match blob {
+                    tether_core::Blob::Chunk => b"\0chunk\0",
+                    tether_core::Blob::Manifest => b"\0manif\0",
+                });
+                aad.extend_from_slice(&hash);
+            }
         }
         aad
     }
@@ -95,14 +104,14 @@ impl Slot {
 /// Seals values as `nonce (24 bytes) || ciphertext || tag (16 bytes)`.
 /// Nonces are random; at 192 bits, collisions are not a practical concern
 /// however many values are written under one key.
-struct Sealer(XChaCha20Poly1305);
+pub(crate) struct Sealer(XChaCha20Poly1305);
 
 impl Sealer {
-    fn new(key: &DbKey) -> Self {
+    pub(crate) fn new(key: &DbKey) -> Self {
         Self(XChaCha20Poly1305::new_from_slice(key.0.as_ref()).expect("the key is 32 bytes"))
     }
 
-    fn seal(&self, slot: Slot, plain: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn seal(&self, slot: Slot, plain: &[u8]) -> Result<Vec<u8>> {
         let mut nonce = [0u8; NONCE_LEN];
         getrandom::fill(&mut nonce).map_err(|e| anyhow!("no secure randomness available: {e}"))?;
         let aad = slot.aad();
@@ -117,7 +126,7 @@ impl Sealer {
     }
 
     /// `None` unless this key sealed this value for this slot.
-    fn open(&self, slot: Slot, sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    pub(crate) fn open(&self, slot: Slot, sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         if sealed.len() < NONCE_LEN + TAG_LEN {
             return None;
         }
@@ -392,7 +401,7 @@ fn set_aside(path: &Path) -> Result<PathBuf> {
     Ok(aside)
 }
 
-fn create_private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {

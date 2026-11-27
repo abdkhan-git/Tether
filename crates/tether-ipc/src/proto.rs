@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 use tether_core::content::HoldReason;
 use tether_core::notes::{Span, TextChange};
 use tether_core::pulse::{Health, Liveness};
+use tether_core::shelf::ShelfKind;
 use tether_core::{Delta, DeviceId, NoteRef, NoteRevision, Timestamp};
 
 /// Bumped on any change to the messages below; both ends must match.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 /// Largest request a client may send (a paste that fills a note: 256 KiB of text).
 pub const MAX_REQUEST_BYTES: usize = 320 << 10;
 /// Largest reply or event the daemon sends (one clipboard item can be 1 MiB).
@@ -122,6 +123,43 @@ pub enum Request {
     Wake {
         device: DeviceId,
     },
+    /// The shared shelf, newest first (at most [`MAX_SHELF_ITEMS`]).
+    Shelf,
+    /// Put a file or folder on the shelf. `path` is on this computer; the
+    /// daemon reads it as this user and keeps a sealed copy.
+    ShelfAddPath {
+        path: String,
+    },
+    /// Put text or a link on the shelf (a link if it is one http(s) URL).
+    /// Refused if it looks like a secret.
+    ShelfAddText {
+        text: String,
+    },
+    /// Take an item off the shelf on every device. Final.
+    ShelfRemove {
+        item: ShelfId,
+    },
+    /// Pin or unpin an item on every device: a pinned item does not expire.
+    ShelfPin {
+        item: ShelfId,
+        pinned: bool,
+    },
+    /// Fetch an item's bytes to this device now (small items come by
+    /// themselves). Progress follows as [`Event::ShelfProgress`].
+    ShelfFetch {
+        item: ShelfId,
+    },
+    /// Write a fetched file or folder out, under `to` (an existing folder) or
+    /// by default in Downloads\Tether. Never overwrites: a name in use gets a
+    /// number. On Windows the files are marked as downloaded.
+    ShelfSave {
+        item: ShelfId,
+        to: Option<String>,
+    },
+    /// Put a text or link item on this device's clipboard.
+    ShelfCopy {
+        item: ShelfId,
+    },
     /// Turn this connection into a stream of [`Event`]s.
     Subscribe,
 }
@@ -220,7 +258,59 @@ pub enum Reply {
     },
     NoteHistory(Vec<NoteRevision>),
     NoteChanged,
+    Shelf(Vec<ShelfEntry>),
+    ShelfAdded {
+        item: ShelfId,
+    },
+    /// The transfer started (or was already running, or is complete).
+    Fetching,
+    /// Where the item was written.
+    Saved {
+        path: String,
+    },
     Subscribed,
+}
+
+/// Most shelf items in one reply.
+pub const MAX_SHELF_ITEMS: usize = 500;
+/// Longest preview of a text item in a [`ShelfEntry`].
+pub const SHELF_PREVIEW_CHARS: usize = 280;
+
+/// A shelf item: the device that added it and that operation's sequence number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ShelfId {
+    pub author: DeviceId,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShelfEntry {
+    pub id: ShelfId,
+    pub kind: ShelfKind,
+    /// Safe as a file name on every OS (checked when it arrived).
+    pub name: String,
+    pub size: u64,
+    /// Names the item's bytes; transfers report progress by it.
+    pub root: [u8; 32],
+    /// The start of a text or link item.
+    pub preview: Option<String>,
+    pub added: Timestamp,
+    pub pinned: bool,
+    /// When it leaves the shelf (wall-clock ms), unless pinned first.
+    pub expires_ms: Option<u64>,
+    /// Bytes of it on this device (`size` when it is all here).
+    pub have: u64,
+    /// A transfer to this device, if one is running or stopped.
+    pub transfer: Option<TransferState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransferState {
+    Fetching,
+    /// No connected device has what is missing; it resumes when one does.
+    Waiting,
+    /// Stopped, and it will not resume by itself (the shelf store is full).
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +444,11 @@ pub enum Event {
     NoteNoop { note: NoteRef, by: (EditorId, u64) },
     /// A device is running out of disk space (told at most once a day per device).
     LowStorage { device: DeviceId, free: u64, total: u64 },
+    /// Items were added to or left the shelf, or were pinned: fetch it again.
+    ShelfChanged,
+    /// A transfer to this device moved on (at most a few times a second per
+    /// item), stopped, or finished (`state` is `None` once all of it is here).
+    ShelfProgress { root: [u8; 32], have: u64, total: u64, state: Option<TransferState> },
     /// This subscriber fell behind and missed events; refresh everything.
     Lagged { missed: u64 },
 }

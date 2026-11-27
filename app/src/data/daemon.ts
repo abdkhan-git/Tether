@@ -121,6 +121,8 @@ export type DaemonEvent =
   | { type: "lowStorage"; device: string; free: number; total: number }
   | { type: "notePatch"; note: string; from: number; to: number; delta: Delta; authors: Span[]; editor: string | null; n: number }
   | { type: "noteNoop"; note: string; editor: string; n: number }
+  | { type: "shelfChanged" }
+  | { type: "shelfProgress"; root: string; have: number; total: number; state: "fetching" | "waiting" | "failed" | null; reason: string | null }
   | { type: "lagged" };
 
 export const daemon = {

@@ -12,6 +12,7 @@ pub mod backoff;
 pub mod clock;
 pub mod content;
 pub mod delta;
+pub mod fetch;
 pub mod hlc;
 pub mod identity;
 pub mod limits;
@@ -33,4 +34,4 @@ pub use log::{
     ShelfItem, Trust, VersionVector,
 };
 pub use op::{item_hash, send_is_fresh, ItemRef, NoteRef, Op, OpKind};
-pub use wire::{DecodeError, Message};
+pub use wire::{Blob, DecodeError, Message, BLOB_HERE, BLOB_NOT_HERE};

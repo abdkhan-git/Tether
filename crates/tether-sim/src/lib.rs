@@ -13,6 +13,11 @@ use tether_core::notes::{Doc, Edit, Run, Side};
 use tether_core::shelf::{text_root, ShelfKind, ShelfRef, DEFAULT_TTL_MS};
 use tether_core::{DeviceId, DeviceKey, ItemId, NoteRef, Op, OpKind, OpLog, Timestamp};
 
+pub mod transfer;
+
+/// Chunk transfers simulated per seed (see `transfer`).
+const TRANSFERS: usize = 3;
+
 /// SplitMix64: tiny, fast, and fully reproducible across platforms.
 pub struct Rng(u64);
 
@@ -81,6 +86,10 @@ pub struct Report {
     pub shelf_adds: usize,
     pub shelf_removes: usize,
     pub shelf_pins: usize,
+    /// Drop chunk transfers: chunks accepted, forged answers refused, restarts.
+    pub chunks_fetched: usize,
+    pub forged_chunks: usize,
+    pub transfer_restarts: usize,
     /// Changes to a note's title, notebook, pin or trash.
     pub note_metas: usize,
     /// Device renames.
@@ -339,6 +348,19 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
         .or_else(|| check_marks(&devices, &marks))
         .or_else(|| check_notes(&devices, &marks))
         .or_else(|| check_shelf(&devices, &marks, now));
+    for i in 0..TRANSFERS {
+        if report.failure.is_some() {
+            break;
+        }
+        match transfer::run(&mut rng) {
+            Ok(t) => {
+                report.chunks_fetched += t.accepted;
+                report.forged_chunks += t.forged;
+                report.transfer_restarts += t.restarts;
+            }
+            Err(why) => report.failure = Some(format!("chunk transfer {i}: {why}")),
+        }
+    }
     report
 }
 
@@ -949,6 +971,7 @@ mod tests {
         let (mut attacks, mut revocations, mut deletes, mut marks, mut renames) = (0, 0, 0, 0, 0);
         let (mut edits, mut stale, mut metas) = (0, 0, 0);
         let (mut adds, mut removes, mut pins) = (0, 0, 0);
+        let (mut fetched, mut forged, mut restarts) = (0, 0, 0);
         for seed in 0..300 {
             let report = run(seed, &cfg);
             assert!(report.failure.is_none(), "seed {seed} failed: {:?}", report.failure);
@@ -963,7 +986,14 @@ mod tests {
             adds += report.shelf_adds;
             removes += report.shelf_removes;
             pins += report.shelf_pins;
+            fetched += report.chunks_fetched;
+            forged += report.forged_chunks;
+            restarts += report.transfer_restarts;
         }
+        assert!(
+            fetched > 10_000 && forged > 1_000 && restarts > 100,
+            "chunk transfers must be exercised: {fetched} {forged} {restarts}"
+        );
         assert!(adds > 1_000 && removes > 300 && pins > 300, "the shelf must be exercised: {adds} {removes} {pins}");
         assert!(attacks > 300 && revocations > 80, "the adversary must actually be exercised");
         assert!(deletes > 1_000 && marks > 3 * deletes / 2, "pins and deletes must actually be exercised");

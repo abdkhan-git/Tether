@@ -159,6 +159,40 @@ async fn handle(ctx: &Ctx, quic: &quinn::Endpoint, request: Request) -> Result<R
             net::broadcast_all(ctx, ctx.note_restore(note, at, author)?);
             Reply::NoteChanged
         }
+        Request::Shelf => Reply::Shelf(ctx.shelf_list()),
+        Request::ShelfAddPath { path } => {
+            // Reads and seals the whole item: off the async runtime.
+            let c = ctx.clone();
+            let (item, op) = tokio::task::spawn_blocking(move || c.shelf_add_path(&path)).await??;
+            net::broadcast(ctx, op);
+            Reply::ShelfAdded { item }
+        }
+        Request::ShelfAddText { text } => {
+            let (item, op) = ctx.shelf_add_text(&text)?;
+            net::broadcast(ctx, op);
+            Reply::ShelfAdded { item }
+        }
+        Request::ShelfRemove { item } => {
+            net::broadcast(ctx, ctx.shelf_remove(item)?);
+            Reply::Marked
+        }
+        Request::ShelfPin { item, pinned } => {
+            net::broadcast(ctx, ctx.shelf_pin(item, pinned)?);
+            Reply::Marked
+        }
+        Request::ShelfFetch { item } => {
+            ctx.shelf_fetch(item)?;
+            Reply::Fetching
+        }
+        Request::ShelfSave { item, to } => {
+            let c = ctx.clone();
+            let path = tokio::task::spawn_blocking(move || c.shelf_save(item, to.as_deref())).await??;
+            Reply::Saved { path: path.to_string_lossy().into_owned() }
+        }
+        Request::ShelfCopy { item } => {
+            ctx.shelf_copy(item)?;
+            Reply::Copied
+        }
         Request::Subscribe => bail!("Subscribe is handled before this point"),
     })
 }

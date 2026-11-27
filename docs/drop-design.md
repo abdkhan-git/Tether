@@ -35,9 +35,10 @@ The shelf is a function of the operations held (adds minus removed or expired, p
 
 ## Moving the bytes
 
-- A device that wants an item asks its connected peers for the manifest, then for the chunks it lacks, on their own QUIC streams (`Message::GetChunk { hash }` → the chunk, or "not here"), never inside the sync stream: clipboard and notes never wait behind a file.
-- Each chunk is verified against its hash before it is stored; a peer that sends a wrong one is dropped from that transfer.
-- A bounded window of chunks in flight per peer (16), so memory stays flat for any size. With several peers holding the item, chunks come from whichever answers fastest (Pulse already measures them).
+- A device that wants an item asks its connected peers for the manifest, then for the chunks it lacks, each on its own QUIC stream (`Message::GetBlob { blob, hash }`), never inside the sync stream: clipboard and notes never wait behind a file. The answer is not a framed message: one byte (here / not here) and then the raw bytes, bounded by the largest blob of that kind, so a 4 MiB chunk needs no 4 MiB frame and is checked against its hash, not decoded.
+- Each chunk is verified against its hash and length before it is stored; a peer that sends a wrong one is dropped from that transfer.
+- A bounded window of chunks in flight per peer (16), so memory stays flat for any size. Missing chunks go to the least busy peer that has not said it lacks them. Every request has a ticket, so a late answer (from before a reconnect) can never pass for a newer one. The scheduler is `tether_core::fetch::Fetch`, pure, and the simulator runs it.
+- Clipboard sync keeps its streams: at most 16 chunk requests per connection across every transfer, 64 concurrent streams per connection, chunk answers at a lower stream priority, and sync requests rate-limited separately (64 a second) from chunk requests (4,096 a second).
 - **Resumable by construction:** received chunks are in the store; after any interruption the receiver asks again for exactly what is missing.
 - Peers serve only chunks of items that are on the shelf (not removed, not expired), only to active members.
 
@@ -65,10 +66,10 @@ Like the scratchpad: a small always-on-top window on a shortcut (Alt+Shift+D), w
 
 ## Build order
 
-1. Core: shelf operations, the shelf as a function of the log, chunking and manifests; simulator invariants.
-2. Daemon: chunk store (sealed), serving and fetching chunks with resume, garbage collection, quota; protocol and app commands.
-3. Files page: the shelf, drop in, take out, progress from real transfers (the page's sample data goes).
-4. Floating shelf; pins and expiry in the UI; measured transfer speed and the cable-pull resume test.
+1. **Done (2026-11-26):** Core: shelf operations, the shelf as a function of the log, manifests and safe names; simulator oracle.
+2. **Done (2026-11-27):** Core fetch scheduler and the simulator's chunk model; daemon chunk store (sealed), serving and fetching with resume, prefetch, garbage collection, quota; control protocol v9 and `tether shelf` in the CLI; saving out with the Mark of the Web. The Tauri commands moved to milestone 3, with the page that uses them.
+3. Files page: the shelf, drop in, take out, progress from real transfers (the page's sample data goes); the app commands.
+4. Floating shelf; pins and expiry in the UI; measured transfer speed and the cable-pull resume test between two machines.
 
 ## Out of scope for the first version
 

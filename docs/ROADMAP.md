@@ -35,7 +35,7 @@ Smaller modules on the same core: **Vault** (move `.env` files and API keys, aut
 | F1 clipboard | Pasting a malicious command; leaking secrets | Secrets never sync; command-like text from a peer goes to history, not the clipboard; pins/deletes/sends name items by content hash |
 | F2 Flow | A compromised peer types on your machine | Off by default; accepted on the controlled device each session; on-screen indicator; local hotkey ends control instantly; released when the link drops |
 | F3 ports | Reaching services you didn't mean to share | Nothing shared by default; only ports shared locally; only paired devices |
-| F4 Drop | Malicious files, path tricks (`..\..\`), a full disk | Items land in a quarantine folder, never auto-opened; names sanitised; every chunk verified by hash; size quotas and expiry |
+| F4 Drop | Malicious files, path tricks (`..\..\`), a full disk | Items are saved to Downloads\Tether with the Mark of the Web, never auto-opened, never over an existing file; names rebuilt; every chunk and manifest verified by hash; served only to members and only for items still on the shelf; sealed at rest; quota, low-storage line and expiry |
 | F5 search | Leaking private data to another device | Opt-in per device; sensitive items excluded from indexes |
 | F6 AI | Prompt injection makes an agent do harm | Read-only by default; actions confirmed by a person on the affected device; audit log |
 | F7 Handoff | Opening a malicious URL or file | Restoring is a local user action; links and paths shown before opening |
@@ -61,7 +61,7 @@ Each feature is something the user does in the Tether window or tray, not only s
 | Tray | Pause sync, open at sign-in, notifications | P1 | Done |
 | Notes | Write notes that merge live across devices, offline included; Markdown and checklists; notebooks, pins, trash; history and restore; who wrote what; floating scratchpad (Alt+Shift+N) | F11 | Done (single machine; the two-machine check waits for the laptop) |
 | Devices (Pulse) | Each device's health on its Devices card (CPU, memory, storage, battery, uptime, OS); "not responding" within seconds; wake a sleeping one; low-storage notices; CPU on the Overview. Diagnostics folded in as "Sync details". Not a tab of its own | F10 | Done (single machine; jobs and transfers join it with Compute and Drop) |
-| Shelf | Drag anything onto the shelf; drag it out on another computer | F4 | Planned (P3) |
+| Shelf | Drag anything onto the shelf; drag it out on another computer. Lives in Files (today's Transfers) plus a floating shelf | F4 | In progress: core and daemon done (`tether shelf` in the CLI); Files page next |
 | Compute | Run a supported job on the best device; watch it; cancel | F8 | Planned (P3) |
 | Desk | One keyboard and mouse across both screens | F2 | Planned (P4, needs both machines side by side) |
 | Network | Share `localhost:3000` with your other devices | F3 | Planned (P4) |

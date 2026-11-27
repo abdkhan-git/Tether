@@ -1525,6 +1525,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastcdc"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0431c3132902a1bed6fe77dcfa5d03844e083f263b81288246a2d43dd7d4b2ad"
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5468,6 +5474,7 @@ dependencies = [
  "anyhow",
  "auto-launch",
  "dirs 7.0.0",
+ "hex",
  "open",
  "serde",
  "serde_json",
@@ -5518,7 +5525,9 @@ dependencies = [
  "chacha20poly1305",
  "clap",
  "dirs 7.0.0",
+ "fastcdc",
  "getrandom 0.4.3",
+ "hex",
  "keyring",
  "mdns-sd",
  "postcard",

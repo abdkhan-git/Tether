@@ -268,6 +268,17 @@ pub enum Event {
         free: u64,
         total: u64,
     },
+    /// The shared shelf changed: fetch it again.
+    ShelfChanged,
+    /// A transfer to this device moved on. `state` is "fetching", "waiting"
+    /// or "failed" (with `reason`), and absent once it is all here.
+    ShelfProgress {
+        root: String,
+        have: u64,
+        total: u64,
+        state: Option<&'static str>,
+        reason: Option<String>,
+    },
     /// An edit from here changed nothing (it was already so).
     NoteNoop {
         note: String,
@@ -306,6 +317,16 @@ impl From<ipc::Event> for Event {
             },
             ipc::Event::NoteNoop { note, by: (editor, n) } => {
                 Event::NoteNoop { note: note_id(note), editor: editor_hex(&editor), n }
+            }
+            ipc::Event::ShelfChanged => Event::ShelfChanged,
+            ipc::Event::ShelfProgress { root, have, total, state } => {
+                let (state, reason) = match state {
+                    None => (None, None),
+                    Some(ipc::TransferState::Fetching) => (Some("fetching"), None),
+                    Some(ipc::TransferState::Waiting) => (Some("waiting"), None),
+                    Some(ipc::TransferState::Failed(why)) => (Some("failed"), Some(why)),
+                };
+                Event::ShelfProgress { root: hex::encode(root), have, total, state, reason }
             }
             ipc::Event::Lagged { .. } => Event::Lagged,
         }

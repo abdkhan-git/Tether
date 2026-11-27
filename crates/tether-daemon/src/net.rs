@@ -9,13 +9,15 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
 use tether_core::backoff::{Outcome, Policy, Redial};
 use tether_core::limits::{op_size, MAX_OPS_PER_MESSAGE, MAX_PAGE_BYTES};
-use tether_core::{DeviceId, Message, Op};
+use tether_core::shelf::{CHUNK_MAX, MAX_MANIFEST_BYTES};
+use tether_core::{Blob, DeviceId, Message, Op, BLOB_HERE, BLOB_NOT_HERE};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
@@ -29,8 +31,37 @@ const MAX_CONNECTIONS: usize = 32;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A peer has this long to send a whole request, or to answer one.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(15);
-/// Streams a peer may open per second before it is disconnected.
-const MAX_STREAMS_PER_SECOND: u32 = 64;
+/// Streams a peer may open per second before it is disconnected. Most are
+/// Drop chunk requests (`GetBlob`): at 1 MiB a chunk, a fast LAN needs
+/// hundreds a second.
+const MAX_STREAMS_PER_SECOND: u32 = 4096;
+/// Of those, requests other than `GetBlob` (sync, pushes) a peer may send per second.
+const MAX_REQUESTS_PER_SECOND: u32 = 64;
+/// A peer has this long to send a whole blob (a 4 MiB chunk on a slow link,
+/// with others in flight beside it).
+const BLOB_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Counts events in one-second windows.
+struct Budget {
+    start: Instant,
+    used: u32,
+    max: u32,
+}
+
+impl Budget {
+    fn new(max: u32) -> Self {
+        Self { start: Instant::now(), used: 0, max }
+    }
+
+    /// Count one; false once more than `max` happened this second.
+    fn take(&mut self) -> bool {
+        if self.start.elapsed() >= Duration::from_secs(1) {
+            (self.start, self.used) = (Instant::now(), 0);
+        }
+        self.used += 1;
+        self.used <= self.max
+    }
+}
 /// Upper bound on pages in one catch-up, so a misbehaving peer cannot keep us pulling forever.
 const MAX_PULL_PAGES: usize = 10_000;
 /// The reconnect loop looks again at least this often, even with nothing due.
@@ -126,22 +157,19 @@ async fn run_session(ctx: Ctx, _endpoint: Endpoint, conn: Connection, peer: teth
         });
     }
 
-    let (mut window_start, mut in_window) = (Instant::now(), 0u32);
+    let mut streams = Budget::new(MAX_STREAMS_PER_SECOND);
+    let requests = Arc::new(Mutex::new(Budget::new(MAX_REQUESTS_PER_SECOND)));
     loop {
         match conn.accept_bi().await {
             Ok((send, recv)) => {
-                if window_start.elapsed() >= Duration::from_secs(1) {
-                    (window_start, in_window) = (Instant::now(), 0);
-                }
-                in_window += 1;
-                if in_window > MAX_STREAMS_PER_SECOND {
+                if !streams.take() {
                     warn!(%peer, "too many requests; disconnecting");
                     conn.close(2u32.into(), b"rate limited");
                     break;
                 }
-                let (ctx, conn) = (ctx.clone(), conn.clone());
+                let (ctx, conn, requests) = (ctx.clone(), conn.clone(), requests.clone());
                 tokio::spawn(async move {
-                    if let Err(e) = handle_stream(&ctx, &conn, peer, send, recv).await {
+                    if let Err(e) = handle_stream(&ctx, &conn, peer, &requests, send, recv).await {
                         debug!(%peer, error = %e, "request failed");
                     }
                 });
@@ -154,6 +182,7 @@ async fn run_session(ctx: Ctx, _endpoint: Endpoint, conn: Connection, peer: teth
     }
 
     let id = conn.stable_id();
+    ctx.shelf.connection_closed(id);
     let removed = {
         let mut s = ctx.lock();
         s.peers.get(&peer).is_some_and(|c| c.stable_id() == id) && s.peers.remove(&peer).is_some()
@@ -181,6 +210,7 @@ async fn handle_stream(
     ctx: &Ctx,
     conn: &Connection,
     peer: tether_core::DeviceId,
+    requests: &Mutex<Budget>,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> Result<()> {
@@ -189,6 +219,14 @@ async fn handle_stream(
     if !ctx.is_trusted(peer) {
         conn.close(1u32.into(), b"not trusted");
         bail!("{peer} is no longer trusted");
+    }
+    if let Message::GetBlob { blob, hash } = msg {
+        return serve_blob(ctx, send, blob, hash).await;
+    }
+    if !requests.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        warn!(%peer, "too many requests; disconnecting");
+        conn.close(2u32.into(), b"rate limited");
+        bail!("rate limited");
     }
     let reply = match msg {
         Message::Hello { name, vv } => {
@@ -211,6 +249,55 @@ async fn handle_stream(
         other => bail!("unexpected message on a sync connection: {:?}", std::mem::discriminant(&other)),
     };
     write_message(&mut send, &reply).await
+}
+
+/// Answer a peer's `GetBlob` from the shelf (only blobs of live items; see
+/// `Shelf::serve`). Chunk answers yield to everything else on the connection.
+async fn serve_blob(ctx: &Ctx, mut send: SendStream, blob: Blob, hash: [u8; 32]) -> Result<()> {
+    let c = ctx.clone();
+    let bytes = tokio::task::spawn_blocking(move || c.shelf.serve(blob, &hash)).await?;
+    let _ = send.set_priority(-1);
+    let sent = async {
+        match &bytes {
+            Some(b) => {
+                send.write_all(&[BLOB_HERE]).await?;
+                send.write_all(b).await?;
+            }
+            None => send.write_all(&[BLOB_NOT_HERE]).await?,
+        }
+        anyhow::Ok(())
+    };
+    timeout(BLOB_TIMEOUT, sent).await.map_err(|_| anyhow!("blob answer timed out"))??;
+    send.finish()?;
+    if bytes.is_some() {
+        debug!(?blob, "served a blob");
+    }
+    Ok(())
+}
+
+/// Ask a peer for a blob: `Some(bytes)` (not yet verified: the caller checks
+/// them against `hash`), or `None` if it will not serve it. Bounded by the
+/// largest blob of its kind. At most [`tether_core::fetch::WINDOW`] at a time
+/// per connection, so sync messages always have streams to use.
+pub async fn request_blob(ctx: &Ctx, conn: &Connection, blob: Blob, hash: [u8; 32]) -> Result<Option<Vec<u8>>> {
+    let _permit = ctx.shelf.permits(conn.stable_id()).acquire_owned().await?;
+    let (mut send, mut recv) =
+        timeout(STREAM_TIMEOUT, conn.open_bi()).await.map_err(|_| anyhow!("could not open a stream"))??;
+    write_message(&mut send, &Message::GetBlob { blob, hash }).await?;
+    let max = 1 + match blob {
+        Blob::Chunk => CHUNK_MAX as usize,
+        Blob::Manifest => MAX_MANIFEST_BYTES,
+    };
+    let mut bytes =
+        timeout(BLOB_TIMEOUT, recv.read_to_end(max)).await.map_err(|_| anyhow!("blob request timed out"))??;
+    match bytes.first() {
+        Some(&BLOB_HERE) => {
+            bytes.remove(0);
+            Ok(Some(bytes))
+        }
+        Some(&BLOB_NOT_HERE) if bytes.len() == 1 => Ok(None),
+        _ => bail!("malformed blob answer"),
+    }
 }
 
 /// Send one message and wait for its reply.

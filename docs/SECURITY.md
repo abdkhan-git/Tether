@@ -13,7 +13,7 @@ Phase P0 is complete. The five issues found in the stage 1 prototype are fixed, 
 | V1 | Any host on the LAN could connect and read the clipboard history. | Mutual TLS 1.3 with pinned Ed25519 device keys (`tether-daemon/src/tls.rs`). Unknown keys fail the handshake; while a pairing window is open they may only run the pairing ceremony. | `security_e2e::paired_devices_sync_and_strangers_get_nothing` |
 | V2 | Received text went straight onto the system clipboard. | Content policy (`tether-core/src/content.rs`): commands that download-and-run, decode-and-run or destroy data, multi-line shell commands, and text with control or bidi characters are held in history. | `content::tests::pastejacking_shapes_are_held`, `security_e2e::incoming_commands_are_held_and_secrets_stay_local` |
 | V3 | Identity was self-asserted; operations were unsigned. | Identity comes from the TLS certificate key; every operation is signed and verified; membership and revocation are signed operations (`tether-core/src/log.rs`). | `log::tests::strangers_and_forgeries_are_refused`, simulator (149k injected forgeries across 10,000 seeds, none accepted) |
-| V4 | No limits. | Frame, operation, text, name and page limits checked on decode; 16 streams and 64 requests per second per connection; 32 connections; timeouts on handshakes, reads and pairing. | `wire::fuzz::*` (property tests on hostile bytes), `wire::tests::*` |
+| V4 | No limits. | Frame, operation, text, name and page limits checked on decode; 64 concurrent streams and 64 sync requests per second per connection (plus up to 4,096 Drop chunk requests a second, each bounded and timed); 32 connections; timeouts on handshakes, reads and pairing. | `wire::fuzz::*` (property tests on hostile bytes), `wire::tests::*` |
 | V5 | Secrets were synced. | The daemon detects keys, tokens and passwords and never puts them in the replicated log. | `content::tests::known_secrets_are_detected`, `security_e2e::incoming_commands_are_held_and_secrets_stay_local` |
 
 ## Residual risks
@@ -647,6 +647,81 @@ Residual risk the user should know about: every member sees every member's healt
   is on. Wake-on-LAN must be enabled on the sleeping machine's adapter (often only for wired
   Ethernet), and works only on the same network. Battery is not read on macOS yet; macOS and
   Linux readings are unverified on real machines.
+```
+
+### Drop: the shared shelf (P3, F4; milestones 1 and 2)
+
+```
+Feature: put a file, folder, text or link on a shelf every device shows; take it out on
+  another. A ~200-byte signed operation (ShelfAdd/Remove/Pin) names the item's manifest by
+  its BLAKE3 root; the bytes are content-defined chunks (FastCDC, 1 MiB average) kept in a
+  sealed chunk store and fetched from peers on their own QUIC streams (tether-core shelf.rs,
+  fetch.rs, wire.rs GetBlob; daemon chunks.rs, shelf.rs, net.rs). Design: docs/drop-design.md.
+Capability it needs: none new. Items are shared only with members, like clipboard items.
+  Saving out is a local user action; nothing received is ever opened or run.
+What an attacker gains if it is abused: writing outside the save folder (path traversal,
+  drive letters, alternate data streams, reserved device names, UNC paths that leak NTLM
+  hashes); a malicious file that runs when opened; filling the disk; corrupted or swapped
+  file content; reading items that were removed or that expired; starving clipboard sync with
+  a flood of chunk traffic; secrets put on the shelf by mistake.
+Who could abuse it: a compromised member (sends hostile names, manifests, chunks); someone
+  on the network; a local process writing the chunk folder; content (a file that is malware).
+Mitigations:
+  - Integrity by construction: a chunk is accepted only if it hashes to the name the
+    manifest gives and has the stated length; a manifest only if it hashes to the root the
+    signed operation names and decodes strictly within limits (10,000 files, 262,144 chunks,
+    3.5 MiB, sizes that add up, safe paths). Checked in tether_core::fetch::Fetch (the code
+    the simulator runs), again in ChunkStore::put, and again on every read from disk. A peer
+    that sends a wrong chunk is dropped from the transfer for good.
+  - Requests carry tickets: a late answer (after a reconnect, or a repeat) can never pass for
+    the answer to a newer request, so no chunk is accepted twice and the window holds.
+  - Served only to active members (the session's trust check runs before any message is
+    used), and only for live items: a manifest whose root a live item names, or a chunk in
+    the manifest of a live item. Removed, expired and revoked items are not served.
+  - Names are rebuilt, never trusted: safe_name/safe_path (no separators, "..", drive
+    letters, colons, wildcards, control or direction characters, reserved Windows names,
+    trailing dots or spaces; bounded), checked when the operation is decoded, again when the
+    manifest is decoded, and again when the file is written. Files are created with
+    create_new (an existing file is never replaced; a name in use gets a number), assembled
+    in a temporary file, flushed and renamed into place; a folder is written only beneath its
+    own new directory. Links inside a folder being added are skipped.
+  - On Windows every saved file gets the Mark of the Web (Zone.Identifier, ZoneId=3), so
+    SmartScreen and Office treat it as downloaded. Tether never opens a saved file.
+  - Encrypted at rest: every chunk and manifest is sealed with XChaCha20-Poly1305 under the
+    database key, with its kind and hash as associated data (a file renamed or swapped fails
+    to open and is deleted). Ephemeral daemons keep chunks in memory.
+  - Bounded: the store holds at most 10 GB or 10 % of its disk, whichever is smaller, and
+    fetches nothing while the disk is below Pulse's low-storage line (5 GB or 5 % free);
+    a transfer stopped this way waits until the user asks again. Garbage collection deletes
+    blobs no live item uses (sparing the last hour's writes).
+  - Sync is never starved: at most 16 chunk requests in flight per connection across all
+    transfers (a semaphore), 64 concurrent streams, chunk answers at lower stream priority,
+    sync requests kept at 64 a second while chunk requests may reach 4,096 a second.
+  - Text and links go through the content policy: secrets stay on the device; a link is one
+    http(s) URL; text is copied to the clipboard only by an explicit local action.
+  - The page is not involved yet; the app commands (milestone 3) will pass only names, sizes
+    and progress to the page, never file-system access.
+Limits: inline text 64 KiB; item 256 GiB; chunks 256 KiB to 4 MiB; manifest 3.5 MiB; names
+  255 bytes; 32 path levels; blob answers bounded by their kind's maximum; 60 s per blob
+  answer, 15 s to open a stream; window 16; 3 failures in a row before a peer is skipped.
+Test or invariant proving the main property: tether-core fetch tests (judging answers,
+  late answers after a reconnect, a property test over any mix of answers: stored once and
+  only if right, window holds); simulator chunk model (tether-sim transfer.rs: lossy,
+  reordering links, peers leaving and returning, crashes that restart from the store, a
+  forging member; every chunk held, each accepted once, none re-asked once held, window
+  never exceeded; mutations caught: no hash check 120/300 seeds, asking for held chunks
+  300/300, no window 298/300, no release on reconnect 228/300); shelf name tests
+  (property-tested); daemon chunks tests (no plain text on disk, swapped files fail, wrong
+  key reads nothing) and shelf tests (only live items served, collected after removal,
+  secrets refused); tests/shelf_e2e.rs (a file and a folder reach the other device, save out
+  byte for byte, never over an existing file, with the Mark of the Web; removal propagates;
+  a cut transfer resumes after a restart sending again only what was in flight). Mutations:
+  serving any held blob, or storing an unverified one, each fails a test.
+Residual risk the user should know about: a member can put malware on the shelf; Tether marks
+  it as downloaded but cannot tell it is malicious. The Mark of the Web is not written on
+  FAT/exFAT drives, and there is no macOS quarantine flag or Linux equivalent yet. The chunk
+  store shows how many chunks there are and their sizes. Every member can see every item's
+  name and size.
 ```
 
 ## Threat model template (one per feature)

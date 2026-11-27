@@ -4,7 +4,7 @@ Peer-to-peer, end-to-end encrypted sync for clipboard, files and workspaces acro
 
 ## Continuing work
 
-When the owner says "let's continue" (or starts a new session without a specific task), read [docs/HANDOFF.md](docs/HANDOFF.md) first; its "Current state" says where to start (as of 2026-11-26: **F4 Drop, milestone 2**, the daemon side of the shared shelf, planned in [docs/drop-design.md](docs/drop-design.md)). It holds the current state, the next unchecked step, open decisions and the working agreements. Check it against the code (`git log`, the files it names) before acting. At the end of every task or session, update HANDOFF.md: tick finished steps, rewrite "Current state" and "Next up", add a session-log line. The owner runs git: give commands, never commit, no Claude attribution.
+When the owner says "let's continue" (or starts a new session without a specific task), read [docs/HANDOFF.md](docs/HANDOFF.md) first; its "Current state" says where to start (as of 2026-11-27: an open decision on Drop's low-storage line, then **F4 Drop, milestone 3**, the Files page, planned in [docs/drop-design.md](docs/drop-design.md)). It holds the current state, the next unchecked step, open decisions and the working agreements. Check it against the code (`git log`, the files it names) before acting. At the end of every task or session, update HANDOFF.md: tick finished steps, rewrite "Current state" and "Next up", add a session-log line. The owner runs git: give commands, never commit, no Claude attribution.
 
 ## Work that needs a second device
 
@@ -29,12 +29,12 @@ Before planning or changing anything, read:
 
 ## Layout
 
-- `crates/tether-core`: no-I/O core (DeviceId, HLC, Op, OpLog, wire Message, notes CRDT and deltas, Pulse detector, shelf). Keep it free of I/O so the simulator can run it.
+- `crates/tether-core`: no-I/O core (DeviceId, HLC, Op, OpLog, wire Message, notes CRDT and deltas, Pulse detector, shelf and chunk fetch scheduler). Keep it free of I/O so the simulator can run it.
 - `crates/tether-daemon`: `tetherd` binary (mDNS, QUIC via quinn, clipboard).
 - `crates/tether-sim`: deterministic simulator and convergence invariants.
 - `crates/tether-os`: OS integration, the only crate allowed `unsafe` (every block has a `// SAFETY:` comment, enforced by clippy). Holds the owner-only local channel (named pipe / Unix socket) and clipboard change detection plus app privacy marks (`clipboard`). Tests that touch the real clipboard are `#[ignore]`d; run them by hand with `-- --ignored`.
 - `crates/tether-ipc`: the local control protocol (frames, mutual token handshake, requests/replies/events, client) used by the daemon, the CLI and the desktop app.
-- `crates/tether-cli`: the `tether` command (status, devices, history, watch, pair, join, revoke). A client of the control channel only; everything it prints from the daemon goes through `term::safe` (no terminal escapes).
+- `crates/tether-cli`: the `tether` command (status, devices, history, watch, pair, join, revoke, shelf). A client of the control channel only; everything it prints from the daemon goes through `term::safe` (no terminal escapes).
 - `app/src-tauri`: the `tether-app` crate, the Tauri 2 shell (window, tray). A thin client of the control channel; the page may call only the commands listed in `build.rs` and granted in `capabilities/main.json`, and the window refuses to navigate anywhere but the bundled page. Starts `tetherd --managed` from beside its own executable when no daemon answers.
 - `app`: desktop UI (React + TypeScript + Tailwind v4 + Motion). Pages today: Overview, Clipboard, Notes, Transfers (becoming Files), Workspaces, Devices (with Pulse and the old Diagnostics as "Sync details"); windows: main, quick paste palette (Alt+Shift+V), scratchpad (Alt+Shift+N). Live data from the daemon inside the app, sample data in a plain browser. Features are modules in `app/src/modules/`, registered in `registry.ts`. Read [docs/FRONTEND.md](docs/FRONTEND.md) before touching it: it has the design language (neutral graphite, Apple-like; colour only as a status signal; no gold, purple or blue; no sidebar), the content-aware clipboard engine (`app/src/lib/content/`, unit-tested), platform awareness (owner is on Windows: Ctrl shortcuts, File Explorer wording), the vendored React Bits / Magic UI components, and how to add a module.
 

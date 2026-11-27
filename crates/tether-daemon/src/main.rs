@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod chunks;
 mod control;
 mod ctx;
 mod discovery;
@@ -15,6 +16,7 @@ mod net;
 mod notes;
 mod pair;
 mod pulse;
+mod shelf;
 mod store;
 mod tls;
 
@@ -99,13 +101,15 @@ async fn main() -> Result<()> {
     if args.managed && args.stdin {
         bail!("--managed and --stdin cannot be combined: a managed daemon takes nothing from stdin");
     }
-    let (key, loaded) = if args.ephemeral {
-        (keystore::generate()?, None)
+    let (key, loaded, chunks) = if args.ephemeral {
+        (keystore::generate()?, None, chunks::ChunkStore::memory())
     } else {
         let key = keystore::load_or_create(&args.profile)?;
         let db_key = keystore::load_or_create_db_key(&args.profile)?;
-        let loaded = store::Store::open(&data_dir(&args.profile)?, &db_key)?;
-        (key, Some(loaded))
+        let dir = data_dir(&args.profile)?;
+        let loaded = store::Store::open(&dir, &db_key)?;
+        let chunks = chunks::ChunkStore::open(&dir, &db_key)?;
+        (key, Some(loaded), chunks)
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let mut log = OpLog::new(key.clone());
@@ -151,7 +155,7 @@ async fn main() -> Result<()> {
         })
     };
     let gate = Arc::new(RwLock::new(Gate::default()));
-    let ctx = Ctx::new(log, args.name.clone(), store, gate, tls_id, clock, deliver);
+    let ctx = Ctx::new(log, args.name.clone(), store, gate, tls_id, clock, deliver, chunks);
     if let Some(book) = wake_book {
         ctx.lock().pulse.load_book(&book);
     }
@@ -204,6 +208,8 @@ async fn main() -> Result<()> {
     }
     tokio::spawn(net::accept_loop(ctx.clone(), endpoint.clone()));
     tokio::spawn(pulse::sample_loop(ctx.clone()));
+    ctx.shelf_changed(); // what may be served, from the log as loaded
+    tokio::spawn(shelf::shelf_loop(ctx.clone()));
     tokio::spawn(net::reconnect_loop(ctx.clone(), endpoint.clone(), args.peer.clone()));
     let _mdns = if args.no_mdns { None } else { Some(discovery::start(ctx.clone(), port)?) };
 

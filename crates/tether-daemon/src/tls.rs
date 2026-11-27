@@ -273,7 +273,8 @@ pub fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
     t.keep_alive_interval(Some(Duration::from_secs(5)));
     t.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(15_000))));
-    t.max_concurrent_bidi_streams(VarInt::from_u32(16));
+    // Up to 16 Drop chunk requests (fetch window) beside sync and pushes.
+    t.max_concurrent_bidi_streams(VarInt::from_u32(64));
     t.max_concurrent_uni_streams(VarInt::from_u32(0));
     t.stream_receive_window(VarInt::from_u32((MAX_FRAME + 64 * 1024) as u32));
     t.receive_window(VarInt::from_u32(16 << 20));

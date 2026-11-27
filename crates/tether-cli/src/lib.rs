@@ -16,10 +16,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
 use tether_core::content::HoldReason;
+use tether_core::shelf::ShelfKind;
 use tether_core::DeviceId;
 use tether_ipc::{
-    token, Client, Device, DeviceState, Endpoint, Event, HistoryItem, PairCode, Reply, Request, Status, Token,
-    MAX_HISTORY_PAGE,
+    token, Client, Device, DeviceState, Endpoint, Event, HistoryItem, PairCode, Reply, Request, ShelfEntry, ShelfId,
+    Status, Token, TransferState, MAX_HISTORY_PAGE,
 };
 
 use crate::term::{ago, preview, safe, short};
@@ -77,6 +78,34 @@ pub enum Command {
     Rename { id: String, name: String },
     /// Start syncing again after `tether pause`.
     Resume,
+    /// The shared shelf: list it, or put things on it and take them off.
+    Shelf {
+        #[command(subcommand)]
+        action: Option<ShelfCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum ShelfCmd {
+    /// List the shelf (the default).
+    List,
+    /// Put a file or folder on the shelf.
+    Add { path: std::path::PathBuf },
+    /// Put text or a link on the shelf.
+    Text { text: String },
+    /// Fetch an item to this device and save it (to Downloads\Tether, or --to).
+    Get {
+        id: String,
+        /// An existing folder to save into.
+        #[arg(long)]
+        to: Option<std::path::PathBuf>,
+    },
+    /// Take an item off the shelf on every device.
+    Rm { id: String },
+    /// Pin an item so it does not expire.
+    Pin { id: String },
+    /// Let a pinned item expire again.
+    Unpin { id: String },
 }
 
 /// Which daemon to talk to, and the token that proves we may.
@@ -107,6 +136,161 @@ pub async fn run<W: Write, R: BufRead>(command: Command, target: &Target, out: &
         Command::Pause => pause_cmd(target, out, true).await,
         Command::Resume => pause_cmd(target, out, false).await,
         Command::Rename { id, name } => rename_cmd(target, out, &id, &name).await,
+        Command::Shelf { action } => shelf_cmd(target, out, action.unwrap_or(ShelfCmd::List)).await,
+    }
+}
+
+// --- The shelf ---
+
+async fn shelf(c: &mut Client) -> Result<Vec<ShelfEntry>> {
+    match c.request(&Request::Shelf).await? {
+        Reply::Shelf(s) => Ok(s),
+        r => Err(unexpected(r)),
+    }
+}
+
+/// How an item is named on the command line: its author's first 8 hex
+/// characters and its sequence number, as `a1b2c3d4-17`.
+fn shelf_id_text(id: &ShelfId) -> String {
+    format!("{}-{}", &id.author.to_hex()[..8], id.seq)
+}
+
+fn find_shelf_item<'a>(items: &'a [ShelfEntry], id: &str) -> Result<&'a ShelfEntry> {
+    let (author, seq) = id.trim().rsplit_once('-').ok_or_else(|| anyhow!("an item id looks like a1b2c3d4-17"))?;
+    let seq: u64 = seq.parse().map_err(|_| anyhow!("an item id looks like a1b2c3d4-17"))?;
+    let author = author.to_ascii_lowercase();
+    let matches: Vec<&ShelfEntry> =
+        items.iter().filter(|i| i.id.seq == seq && i.id.author.to_hex().starts_with(&author)).collect();
+    match matches[..] {
+        [one] if author.len() >= 4 => Ok(one),
+        [] => bail!("no item {} on the shelf (run `tether shelf`)", safe(id, false)),
+        _ => bail!("{} names more than one item; give more of the id", safe(id, false)),
+    }
+}
+
+fn size_text(bytes: u64) -> String {
+    match bytes {
+        b if b < 1_000 => format!("{b} B"),
+        b if b < 1_000_000 => format!("{:.1} KB", b as f64 / 1e3),
+        b if b < 1_000_000_000 => format!("{:.1} MB", b as f64 / 1e6),
+        b => format!("{:.2} GB", b as f64 / 1e9),
+    }
+}
+
+async fn shelf_cmd<W: Write>(target: &Target, out: &mut W, action: ShelfCmd) -> Result<()> {
+    let mut c = target.connect().await?;
+    match action {
+        ShelfCmd::List => {
+            let items = shelf(&mut c).await?;
+            if items.is_empty() {
+                writeln!(out, "The shelf is empty. Put something on it with `tether shelf add PATH`.")?;
+            }
+            let now = now_ms();
+            for i in &items {
+                let what = match i.kind {
+                    ShelfKind::File | ShelfKind::Folder => {
+                        let here = match (&i.transfer, i.have >= i.size) {
+                            (_, true) => "here".to_string(),
+                            (Some(TransferState::Failed(why)), _) => format!("stopped: {}", safe(why, false)),
+                            (Some(TransferState::Waiting), _) => "waiting for a device".to_string(),
+                            _ => format!("{}% here", i.have * 100 / i.size.max(1)),
+                        };
+                        let kind = if i.kind == ShelfKind::Folder { "folder, " } else { "" };
+                        format!("{} ({kind}{}, {here})", safe(&i.name, false), size_text(i.size))
+                    }
+                    ShelfKind::Text | ShelfKind::Link => preview(i.preview.as_deref().unwrap_or(""), 60),
+                };
+                let when = if i.pinned {
+                    "pinned".to_string()
+                } else {
+                    i.expires_ms.map_or(String::new(), |at| format!("leaves in {}", until(at, now)))
+                };
+                writeln!(out, "{:<14} {what}  {when}", shelf_id_text(&i.id))?;
+            }
+        }
+        ShelfCmd::Add { path } => {
+            let path = std::fs::canonicalize(&path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+            let path = path.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+            match c.request(&Request::ShelfAddPath { path }).await? {
+                Reply::ShelfAdded { item } => writeln!(out, "on the shelf as {}", shelf_id_text(&item))?,
+                r => return Err(unexpected(r)),
+            }
+        }
+        ShelfCmd::Text { text } => match c.request(&Request::ShelfAddText { text }).await? {
+            Reply::ShelfAdded { item } => writeln!(out, "on the shelf as {}", shelf_id_text(&item))?,
+            r => return Err(unexpected(r)),
+        },
+        ShelfCmd::Rm { id } => {
+            let item = find_shelf_item(&shelf(&mut c).await?, &id)?.id;
+            c.request(&Request::ShelfRemove { item }).await?;
+            writeln!(out, "taken off the shelf on every device")?;
+        }
+        ShelfCmd::Pin { id } => {
+            let item = find_shelf_item(&shelf(&mut c).await?, &id)?.id;
+            c.request(&Request::ShelfPin { item, pinned: true }).await?;
+            writeln!(out, "pinned: it stays until it is unpinned or taken off")?;
+        }
+        ShelfCmd::Unpin { id } => {
+            let item = find_shelf_item(&shelf(&mut c).await?, &id)?.id;
+            c.request(&Request::ShelfPin { item, pinned: false }).await?;
+            writeln!(out, "unpinned: it leaves when its time is up")?;
+        }
+        ShelfCmd::Get { id, to } => {
+            let entry = find_shelf_item(&shelf(&mut c).await?, &id)?.clone();
+            if matches!(entry.kind, ShelfKind::Text | ShelfKind::Link) {
+                bail!("text and links are not saved; the app copies them");
+            }
+            if entry.have < entry.size {
+                // Subscribe first, so the end of the transfer cannot slip past.
+                let mut events = target.connect().await?.subscribe().await?;
+                c.request(&Request::ShelfFetch { item: entry.id }).await?;
+                writeln!(out, "fetching {} ({})...", safe(&entry.name, false), size_text(entry.size))?;
+                loop {
+                    match events.next().await? {
+                        Event::ShelfProgress { root, state: None, .. } if root == entry.root => break,
+                        Event::ShelfProgress { root, state: Some(TransferState::Failed(why)), .. }
+                            if root == entry.root =>
+                        {
+                            bail!("the transfer stopped: {}", safe(&why, false))
+                        }
+                        Event::ShelfProgress { root, have, total, state: Some(TransferState::Waiting) }
+                            if root == entry.root =>
+                        {
+                            bail!(
+                                "no connected device has the rest ({} of {}); try again when one is on",
+                                size_text(have),
+                                size_text(total)
+                            )
+                        }
+                        Event::Lagged { .. } => {
+                            // Missed events: look at the item itself.
+                            let items = shelf(&mut c).await?;
+                            if items.iter().any(|i| i.id == entry.id && i.have >= i.size) {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let to = to.map(|p| std::fs::canonicalize(&p).map_err(|e| anyhow!("{}: {e}", p.display()))).transpose()?;
+            let to = to.map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+            match c.request(&Request::ShelfSave { item: entry.id, to }).await? {
+                Reply::Saved { path } => writeln!(out, "saved to {}", safe(&path, false))?,
+                r => return Err(unexpected(r)),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// "3 days", "5 h", "12 min" until `at_ms`.
+fn until(at_ms: u64, now_ms: u64) -> String {
+    let s = at_ms.saturating_sub(now_ms) / 1000;
+    match s {
+        s if s >= 2 * 86_400 => format!("{} days", s / 86_400),
+        s if s >= 3_600 => format!("{} h", s / 3_600),
+        s => format!("{} min", (s / 60).max(1)),
     }
 }
 
@@ -277,7 +461,9 @@ async fn watch_cmd<W: Write>(target: &Target, out: &mut W, count: Option<u32>) -
             | Event::NotesChanged
             | Event::NotePatch { .. }
             | Event::NoteNoop { .. }
-            | Event::LowStorage { .. } => {}
+            | Event::LowStorage { .. }
+            | Event::ShelfChanged
+            | Event::ShelfProgress { .. } => {}
             Event::Received { from, held, .. } => writeln!(
                 out,
                 "{} sent this device an item{}",

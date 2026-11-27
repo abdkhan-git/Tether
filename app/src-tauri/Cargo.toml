@@ -15,6 +15,7 @@ path = "src/main.rs"
 tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
+hex = "0.4"
 tether-core.workspace = true
 tether-ipc.workspace = true
 anyhow.workspace = true

@@ -43,6 +43,9 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 tether-ipc.workspace = true
 tether-os.workspace = true
 serde.workspace = true
+# Drop (F4): content-defined chunking of files put on the shelf.
+fastcdc = "5"
+hex = "0.4"
 
 [dev-dependencies]
 tether-cli.workspace = true

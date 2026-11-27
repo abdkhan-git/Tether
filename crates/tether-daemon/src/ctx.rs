@@ -18,8 +18,10 @@ use tokio::sync::broadcast;
 use tracing::{error, info, warn};
 
 use crate::api;
+use crate::chunks::ChunkStore;
 use crate::notes::NoteCache;
 use crate::pulse::PulseState;
+use crate::shelf::Shelf;
 use crate::store::Store;
 use crate::tls::{SharedGate, TlsIdentity};
 
@@ -107,6 +109,9 @@ pub struct Ctx {
     deliver: Deliver,
     /// Fans state changes out to control-channel subscribers.
     pub events: broadcast::Sender<Event>,
+    /// The shared shelf's bytes: chunk store, transfers (`shelf.rs`). Its own
+    /// locks, never taken while holding the state lock.
+    pub shelf: Arc<Shelf>,
 }
 
 /// Strip control and direction-changing characters from a name a peer chose,
@@ -134,6 +139,7 @@ fn preview(text: &str) -> String {
 }
 
 impl Ctx {
+    #[allow(clippy::too_many_arguments)] // built once, in main and the test helper
     pub fn new(
         log: OpLog,
         name: String,
@@ -142,6 +148,7 @@ impl Ctx {
         tls: TlsIdentity,
         clock: Arc<dyn Clock>,
         deliver: Deliver,
+        chunks: ChunkStore,
     ) -> Self {
         let state = State {
             log,
@@ -158,10 +165,16 @@ impl Ctx {
             store,
         };
         let (events, _) = broadcast::channel(EVENT_QUEUE);
-        let ctx = Self { state: Arc::new(Mutex::new(state)), gate, tls: Arc::new(tls), clock, deliver, events };
+        let shelf = Arc::new(Shelf::new(chunks));
+        let ctx = Self { state: Arc::new(Mutex::new(state)), gate, tls: Arc::new(tls), clock, deliver, events, shelf };
         Self::refresh_own_name(&mut ctx.lock());
         ctx.refresh_gate();
         ctx
+    }
+
+    /// Hand something to the clipboard (or console) thread.
+    pub(crate) fn deliver(&self, d: Delivered) {
+        (self.deliver)(d)
     }
 
     /// Tell control-channel subscribers (if any) that something changed.
@@ -277,7 +290,7 @@ impl Ctx {
     /// clipboard item according to the delivery policy.
     pub fn apply(&self, ops: Vec<Op>) -> ApplyOutcome {
         let now = self.clock.now_ms();
-        let (out, delivery, changed, new_items, item_changes, renamed, received) = {
+        let (out, delivery, changed, new_items, item_changes, renamed, received, shelf_changed) = {
             let mut s = self.lock();
             let before = s.log.version_vector();
             let out = s.log.apply_batch(ops, now);
@@ -381,8 +394,15 @@ impl Ctx {
             if renamed {
                 Self::refresh_own_name(&mut s);
             }
-            (out, delivery, changed, new_items, item_changes, renamed, received)
+            let shelf = changed
+                || fresh.iter().any(|op| {
+                    matches!(op.kind, OpKind::ShelfAdd { .. } | OpKind::ShelfRemove { .. } | OpKind::ShelfPin { .. })
+                });
+            (out, delivery, changed, new_items, item_changes, renamed, received, shelf)
         };
+        if shelf_changed {
+            self.shelf_changed();
+        }
         if let Some(d) = delivery {
             (self.deliver)(d);
         }
@@ -664,7 +684,8 @@ pub(crate) mod tests {
         let deliver: Deliver = Arc::new(move |d| sink.lock().unwrap().push(d));
         let tls = crate::tls::identity(&key).unwrap();
         let gate = Arc::new(RwLock::new(crate::tls::Gate::default()));
-        (Ctx::new(OpLog::new(key), "test".into(), None, gate, tls, Arc::new(SystemClock), deliver), seen)
+        let chunks = crate::chunks::ChunkStore::memory();
+        (Ctx::new(OpLog::new(key), "test".into(), None, gate, tls, Arc::new(SystemClock), deliver, chunks), seen)
     }
 
     /// Another member of `ctx`'s group, with nothing of its own yet.
