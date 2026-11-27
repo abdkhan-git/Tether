@@ -42,7 +42,7 @@
         "worker-src": "'none'"
       },
       "freezePrototype": true,
-      "capabilities": ["main", "palette", "scratchpad"]
+      "capabilities": ["main", "palette", "scratchpad", "shelf"]
     }
   },
   "bundle": {

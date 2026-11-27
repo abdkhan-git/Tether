@@ -21,6 +21,8 @@
     "allow-palette-shortcut",
     "allow-scratchpad-shortcut",
     "allow-show-scratchpad",
+    "allow-shelf-shortcut",
+    "allow-show-shelf",
     "allow-watch-devices",
     "allow-wake-device",
     "allow-notes",
@@ -46,6 +48,8 @@
     "allow-shelf-save",
     "allow-shelf-show",
     "allow-shelf-pick",
-    "allow-shelf-preview"
+    "allow-shelf-preview",
+    "allow-shelf-drag",
+    "allow-shelf-drag-prepare"
   ]
 }

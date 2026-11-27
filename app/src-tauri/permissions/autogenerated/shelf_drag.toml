@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-shelf-drag"
+description = "Enables the shelf_drag command without any pre-configured scope."
+commands.allow = ["shelf_drag"]
+
+[[permission]]
+identifier = "deny-shelf-drag"
+description = "Denies the shelf_drag command without any pre-configured scope."
+commands.deny = ["shelf_drag"]

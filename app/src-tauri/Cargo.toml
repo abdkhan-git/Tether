@@ -18,6 +18,8 @@ tauri-build = { version = "2.6", features = [] }
 hex = "0.4"
 tether-core.workspace = true
 tether-ipc.workspace = true
+# Whether the mouse button is held (a drag out starts only while it is).
+tether-os.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 tokio.workspace = true
@@ -46,3 +48,5 @@ dirs = "7"
 serde_json = "1"
 rfd = "0.17.2"
 base64 = "0.22"
+drag = "2"
+getrandom = "0.4"

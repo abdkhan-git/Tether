@@ -42,6 +42,10 @@ const PALETTE_OPEN: &str = "palette://open";
 const SCRATCHPAD_OPEN: &str = "scratchpad://open";
 /// The scratchpad shortcut: the same two keys as quick paste, N for notes.
 const SCRATCHPAD_SHORTCUT: &str = "Alt+Shift+N";
+/// The floating shelf shortcut: D for Drop.
+const SHELF_SHORTCUT: &str = "Alt+Shift+D";
+/// Tells the floating shelf to look again.
+const SHELF_OPEN: &str = "shelf://open";
 /// The quick paste shortcut. Not Ctrl+Shift+V: browsers, Office and editors
 /// use that for "paste as plain text", and a global shortcut would take it.
 const PALETTE_SHORTCUT: &str = "Alt+Shift+V";
@@ -137,6 +141,17 @@ fn scratchpad_shortcut(shortcuts: State<'_, Shortcuts>) -> Option<&'static str> 
 #[tauri::command]
 fn show_scratchpad(app: AppHandle) {
     open_scratchpad(&app);
+}
+
+#[tauri::command]
+fn shelf_shortcut(shortcuts: State<'_, Shortcuts>) -> Option<&'static str> {
+    shortcuts.held(SHELF_SHORTCUT)
+}
+
+/// Show the floating shelf.
+#[tauri::command]
+fn show_shelf(app: AppHandle) {
+    open_shelf(&app);
 }
 
 #[tauri::command]
@@ -465,6 +480,24 @@ fn open_palette(app: &AppHandle) {
     }
 }
 
+/// Files dragged over or dropped on `window` (one of the two that take
+/// drops): the paths go to Rust (`shelf::add_paths`), the page hears names.
+fn on_drop(app: &AppHandle, window: &'static str, drop: &DragDropEvent) {
+    match drop {
+        DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
+            let _ = app.emit_to(window, shelf::DROP, shelf::DropView::Over);
+        }
+        DragDropEvent::Leave => {
+            let _ = app.emit_to(window, shelf::DROP, shelf::DropView::Leave);
+        }
+        DragDropEvent::Drop { paths, .. } => {
+            let _ = app.emit_to(window, shelf::DROP, shelf::DropView::Leave);
+            shelf::add_paths(app, paths.clone(), window.to_string());
+        }
+        _ => {}
+    }
+}
+
 fn main_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     // With the native drop handler on, dropped files go to Rust as paths and
     // the page gets no file data at all.
@@ -485,22 +518,58 @@ fn main_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
             api.prevent_close();
             let _ = hide.hide();
         }
-        WindowEvent::DragDrop(drop) => match drop {
-            DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
-                let _ = app.emit_to("main", shelf::DROP, shelf::DropView::Over);
-            }
-            DragDropEvent::Leave => {
-                let _ = app.emit_to("main", shelf::DROP, shelf::DropView::Leave);
-            }
-            DragDropEvent::Drop { paths, .. } => {
-                let _ = app.emit_to("main", shelf::DROP, shelf::DropView::Leave);
-                shelf::add_paths(&app, paths.clone());
-            }
-            _ => {}
-        },
+        WindowEvent::DragDrop(drop) => on_drop(&app, "main", drop),
         _ => {}
     });
     Ok(())
+}
+
+/// The floating shelf: a small window over any app (Alt+Shift+D) to drop
+/// things on and take them out, with its own narrow capability
+/// (capabilities/shelf.json). It takes file drops like the main window.
+fn shelf_window(app: &AppHandle) -> tauri::Result<()> {
+    let window = guarded_with_drop(WebviewWindowBuilder::new(app, "shelf", WebviewUrl::App("index.html".into())))
+        .title("Tether shelf")
+        .visible(false)
+        .focused(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .inner_size(380.0, 560.0)
+        .min_inner_size(300.0, 320.0)
+        .center()
+        .build()?;
+    let hide = window.clone();
+    let app = app.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = hide.hide();
+        }
+        WindowEvent::DragDrop(drop) => on_drop(&app, "shelf", drop),
+        _ => {}
+    });
+    Ok(())
+}
+
+/// Show the floating shelf in front.
+fn open_shelf(app: &AppHandle) {
+    if let Some(shelf) = app.get_webview_window("shelf") {
+        let _ = shelf.show();
+        let _ = shelf.set_focus();
+        let _ = shelf.emit_to("shelf", SHELF_OPEN, ());
+    }
+}
+
+/// The shortcut puts the shelf away if it is in front, and shows it otherwise.
+fn toggle_shelf(app: &AppHandle) {
+    match app.get_webview_window("shelf") {
+        Some(w) if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) => {
+            let _ = w.hide();
+        }
+        _ => open_shelf(app),
+    }
 }
 
 fn main() {
@@ -530,6 +599,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(Shortcuts(std::sync::Mutex::new(Vec::new())))
         .manage(shelf::Saved::default())
+        .manage(shelf::Staged::default())
         .manage(LoginEntry(login::entry(&profile)))
         .manage(AppSettings {
             profile: profile.clone(),
@@ -564,10 +634,14 @@ fn main() {
             shelf::shelf_show,
             shelf::shelf_pick,
             shelf::shelf_preview,
+            shelf::shelf_drag,
+            shelf::shelf_drag_prepare,
             copy_here,
             palette_shortcut,
             scratchpad_shortcut,
             show_scratchpad,
+            shelf_shortcut,
+            show_shelf,
             watch_devices,
             wake_device,
             notes::notes,
@@ -586,8 +660,11 @@ fn main() {
             main_window(&handle, hidden)?;
             palette_window(&handle)?;
             scratchpad_window(&handle)?;
+            shelf_window(&handle)?;
+            shelf::sweep_drags(std::time::Duration::ZERO); // staging left by an earlier run
             register_shortcut(&handle, PALETTE_SHORTCUT, open_palette);
             register_shortcut(&handle, SCRATCHPAD_SHORTCUT, toggle_scratchpad);
+            register_shortcut(&handle, SHELF_SHORTCUT, toggle_shelf);
             let tray = tray::build(&handle)?;
             app.manage(tray);
             info!(%profile, "Tether started");
@@ -608,7 +685,11 @@ fn main() {
                         notify_event(&events_to, Notice::Copy(item.clone()));
                     }
                     let for_scratchpad = notes::for_scratchpad(&event);
+                    let for_shelf = shelf::for_shelf_window(&event);
                     let event = view::Event::from(event);
+                    if for_shelf {
+                        let _ = events_to.emit_to("shelf", EVENT, event.clone());
+                    }
                     if for_scratchpad {
                         let _ = events_to.emit_to("scratchpad", EVENT, event.clone());
                     }
@@ -616,7 +697,7 @@ fn main() {
                 },
                 move |state| {
                     tray::refresh(&state_to);
-                    for window in ["main", "scratchpad"] {
+                    for window in ["main", "scratchpad", "shelf"] {
                         let _ = state_to.emit_to(window, LINK, state.clone());
                     }
                 },

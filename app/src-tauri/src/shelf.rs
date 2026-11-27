@@ -114,6 +114,18 @@ pub enum DropView {
 #[derive(Default)]
 pub struct Saved(Mutex<HashMap<String, PathBuf>>);
 
+/// Events the floating shelf window hears: the shelf's own, device changes
+/// (names) and missed events. Nothing about the clipboard or notes.
+pub fn for_shelf_window(event: &ipc::Event) -> bool {
+    matches!(
+        event,
+        ipc::Event::ShelfChanged
+            | ipc::Event::ShelfProgress { .. }
+            | ipc::Event::DevicesChanged
+            | ipc::Event::Lagged { .. }
+    )
+}
+
 // --- Commands ---
 
 #[tauri::command]
@@ -246,14 +258,12 @@ fn reveal(path: &Path) -> std::io::Result<()> {
 
 /// Choose files (or a folder) in the native dialog and put them on the shelf.
 #[tauri::command]
-pub async fn shelf_pick(app: AppHandle, folder: bool) -> Res<()> {
-    let mut dialog = rfd::AsyncFileDialog::new().set_title("Put on the shelf");
-    if let Some(window) = app.get_webview_window("main") {
-        dialog = dialog.set_parent(&window);
-    }
+pub async fn shelf_pick(app: AppHandle, window: tauri::WebviewWindow, folder: bool) -> Res<()> {
+    let dialog = rfd::AsyncFileDialog::new().set_title("Put on the shelf").set_parent(&window);
     let picked = if folder { dialog.pick_folders().await } else { dialog.pick_files().await };
     let paths: Vec<PathBuf> = picked.unwrap_or_default().into_iter().map(|f| f.path().to_path_buf()).collect();
-    add_paths(&app, paths);
+    // Results go back to the window that asked (the main window or the floating shelf).
+    add_paths(&app, paths, window.label().to_string());
     Ok(())
 }
 
@@ -361,17 +371,116 @@ pub async fn shelf_preview(link: State<'_, Arc<Link>>, id: String, file: Option<
     Ok(PreviewView::None { size, reason: "There is no preview for this kind of file. Save it to open it.".into() })
 }
 
+// --- Dragging an item out ---
+
+/// Staging folders older than this are removed (a drop target such as File
+/// Explorer may still be copying when the drag returns, so not at once).
+const DRAG_KEEP: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Where items are written for a drag out: `%TEMP%\Tether-drag`.
+pub fn drag_dir() -> PathBuf {
+    std::env::temp_dir().join("Tether-drag")
+}
+
+/// Remove staging folders from earlier drags.
+pub fn sweep_drags(keep: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(drag_dir()) else { return };
+    for e in entries.flatten() {
+        let old =
+            e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(true, |age| age >= keep);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Items written out for a drag, by item id, so the drag itself starts at once.
+#[derive(Default)]
+pub struct Staged(Mutex<HashMap<String, PathBuf>>);
+
+/// Write an item out for a drag (once; later calls reuse it while it is there).
+async fn stage(link: &Link, staged: &Staged, id: &str) -> Res<PathBuf> {
+    if let Some(p) = staged.0.lock().ok().and_then(|s| s.get(id).cloned()).filter(|p| p.exists()) {
+        return Ok(p);
+    }
+    let item = parse_id(id)?;
+    sweep_drags(DRAG_KEEP);
+    let dir = drag_dir().join(format!("{:016x}", getrandom::u64().map_err(|e| format!("no secure randomness: {e}"))?));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not prepare the drag: {e}"))?;
+    let to = Some(dir.to_string_lossy().into_owned());
+    let path = match link.call_alone(Request::ShelfSave { item, to }).await {
+        Ok(Reply::Saved { path }) => PathBuf::from(path),
+        Ok(r) => return Err(unexpected(r)),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+    if let Ok(mut s) = staged.0.lock() {
+        s.insert(id.to_string(), path.clone());
+    }
+    Ok(path)
+}
+
+/// The mouse was pressed on an item that may be dragged out: write it out
+/// now, so a drag can start the moment it begins.
+#[tauri::command]
+pub async fn shelf_drag_prepare(link: State<'_, Arc<Link>>, staged: State<'_, Staged>, id: String) -> Res<()> {
+    stage(&link, &staged, &id).await.map(|_| ())
+}
+
+/// Drag an item out of the window into File Explorer, the desktop or another
+/// app. The page starts it (a drag gesture on the item); Rust writes the item
+/// from the sealed store into a fresh staging folder (with the Mark of the
+/// Web, never over anything) and starts the operating system's drag of that
+/// file. Only items that are all here; the page names the item, never a path.
+/// The drag starts only while the mouse button is still held: one begun after
+/// it was let go would drop wherever the cursor happened to be.
+#[tauri::command]
+pub async fn shelf_drag(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    link: State<'_, Arc<Link>>,
+    staged: State<'_, Staged>,
+    id: String,
+) -> Res<()> {
+    let path = stage(&link, &staged, &id).await?;
+    if tether_os::pointer::primary_button_down() == Some(false) {
+        return Err("Hold the mouse button down while dragging it out.".into());
+    }
+    let w = window.clone();
+    app.run_on_main_thread(move || {
+        let icon = drag::Image::Raw(include_bytes!("../icons/32x32.png").to_vec());
+        let item = drag::DragItem::Files(vec![path]);
+        let options = drag::Options { mode: drag::DragMode::Copy, ..Default::default() };
+        #[cfg(any(windows, target_os = "macos"))]
+        let started = drag::start_drag(&w, item, icon, |_, _| {}, options);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let started = match w.gtk_window() {
+            Ok(gtk) => drag::start_drag(&gtk, item, icon, |_, _| {}, options),
+            Err(_) => return,
+        };
+        if started.is_err() {
+            warn!("could not start dragging a shelf item out");
+        }
+    })
+    .map_err(|e| format!("could not start the drag: {e}"))
+}
+
 // --- Files from the operating system ---
 
 /// Put files the operating system handed over (a drop, a pick) on the shelf,
 /// one after another, telling the page how each went by name.
-pub fn add_paths(app: &AppHandle, paths: Vec<PathBuf>) {
+pub fn add_paths(app: &AppHandle, paths: Vec<PathBuf>, window: String) {
+    // An item dragged out of Tether and dropped back on it is already on the shelf.
+    let staging = drag_dir();
+    let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !p.starts_with(&staging)).collect();
     if paths.is_empty() {
         return;
     }
     if paths.len() > MAX_FILES {
         let reason = format!("at most {MAX_FILES} at once; put them in a folder");
-        let _ = app.emit_to("main", DROP, DropView::Failed { name: format!("{} items", paths.len()), reason });
+        let _ = app.emit_to(window.as_str(), DROP, DropView::Failed { name: format!("{} items", paths.len()), reason });
         return;
     }
     let app = app.clone();
@@ -379,7 +488,7 @@ pub fn add_paths(app: &AppHandle, paths: Vec<PathBuf>) {
         let link = app.state::<Arc<Link>>().inner().clone();
         for path in paths {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "item".into());
-            let _ = app.emit_to("main", DROP, DropView::Adding { name: name.clone() });
+            let _ = app.emit_to(window.as_str(), DROP, DropView::Adding { name: name.clone() });
             let req = Request::ShelfAddPath { path: path.to_string_lossy().into_owned() };
             let view = match link.call_alone(req).await {
                 Ok(Reply::ShelfAdded { item }) => DropView::Added { name, id: shelf_id(&item) },
@@ -390,7 +499,7 @@ pub fn add_paths(app: &AppHandle, paths: Vec<PathBuf>) {
                     DropView::Failed { name, reason }
                 }
             };
-            let _ = app.emit_to("main", DROP, view);
+            let _ = app.emit_to(window.as_str(), DROP, view);
         }
     });
 }
@@ -433,6 +542,17 @@ mod tests {
         assert!(is_text(&"\u{e9}".as_bytes()[..1]), "a character cut off at the end of the sniffed bytes");
         assert!(!is_text(b"MZ\x90\0\x03"), "an executable is not text");
         assert!(!is_text(b"\xff\xfe\xfd\xfc\xfb text"));
+    }
+
+    #[test]
+    fn drag_staging_is_swept_when_old() {
+        let stage = drag_dir().join(format!("test-{:016x}", getrandom::u64().unwrap()));
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("item.bin"), b"x").unwrap();
+        sweep_drags(std::time::Duration::from_secs(3600));
+        assert!(stage.exists(), "a fresh drag's file stays (the drop target may still be copying)");
+        sweep_drags(std::time::Duration::ZERO);
+        assert!(!stage.exists());
     }
 
     #[test]

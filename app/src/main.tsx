@@ -12,7 +12,7 @@ import { startShelf } from "./data/shelf";
 // "palette" and "scratchpad"), or `?palette` / `?scratchpad` in the browser preview.
 async function start() {
   const params = new URLSearchParams(location.search);
-  let label = params.has("palette") ? "palette" : params.has("scratchpad") ? "scratchpad" : "main";
+  let label = params.has("palette") ? "palette" : params.has("scratchpad") ? "scratchpad" : params.has("shelf") ? "shelf" : "main";
   if (inDesktopApp) {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     label = getCurrentWindow().label;
@@ -20,6 +20,11 @@ async function start() {
   if (label === "palette") {
     const { mountPalette } = await import("./palette/PaletteApp");
     mountPalette();
+    return;
+  }
+  if (label === "shelf") {
+    const { mountShelfWindow } = await import("./shelfwin/ShelfWindowApp");
+    mountShelfWindow();
     return;
   }
   if (label === "scratchpad") {

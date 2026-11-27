@@ -21,6 +21,7 @@ pub struct Tray {
 pub fn build(app: &AppHandle) -> tauri::Result<Tray> {
     let open = MenuItem::with_id(app, "open", "Open Tether", true, None::<&str>)?;
     let scratchpad = MenuItem::with_id(app, "scratchpad", "Scratchpad", true, None::<&str>)?;
+    let shelf = MenuItem::with_id(app, "shelf", "Shelf", true, None::<&str>)?;
     let pause = CheckMenuItem::with_id(app, "pause", "Pause sync", false, false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Tether", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -28,6 +29,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Tray> {
         &[
             &open,
             &scratchpad,
+            &shelf,
             &PredefinedMenuItem::separator(app)?,
             &pause,
             &PredefinedMenuItem::separator(app)?,
@@ -41,6 +43,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Tray> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_window(app),
             "scratchpad" => crate::open_scratchpad(app),
+            "shelf" => crate::open_shelf(app),
             "pause" => toggle_pause(app),
             "quit" => app.exit(0),
             _ => {}

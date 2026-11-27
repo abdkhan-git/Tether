@@ -18,6 +18,8 @@ const COMMANDS: &[&str] = &[
     "palette_shortcut",
     "scratchpad_shortcut",
     "show_scratchpad",
+    "shelf_shortcut",
+    "show_shelf",
     "watch_devices",
     "wake_device",
     "notes",
@@ -46,6 +48,8 @@ const COMMANDS: &[&str] = &[
     "shelf_show",
     "shelf_pick",
     "shelf_preview",
+    "shelf_drag",
+    "shelf_drag_prepare",
 ];
 
 fn main() {

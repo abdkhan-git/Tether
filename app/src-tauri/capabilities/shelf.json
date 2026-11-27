@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "shelf",
+  "description": "The floating shelf: list the shared shelf, look at an item, fetch it, save it (to Downloads\\Tether), show it in File Explorer, copy text, add text, pick files in the native dialog (files dropped on the window go to Rust, never the page), device names for 'from', open links; move and hide its window. Not removing or pinning (those change every device: the main window does them), no clipboard history, no notes, nothing for remote pages.",
+  "windows": ["shelf"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-hide",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-theme",
+    "allow-devices",
+    "allow-open-link",
+    "allow-shelf",
+    "allow-shelf-add-text",
+    "allow-shelf-fetch",
+    "allow-shelf-copy",
+    "allow-shelf-save",
+    "allow-shelf-show",
+    "allow-shelf-pick",
+    "allow-shelf-preview",
+    "allow-shelf-drag",
+    "allow-shelf-drag-prepare"
+  ]
+}

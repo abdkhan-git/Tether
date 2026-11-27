@@ -360,7 +360,12 @@ export const useShelf = create<ShelfState>((set, get) => ({
 }));
 
 /** Start following drops and keep the preview moving. Called once, at start. */
+let started = false;
+let following = false;
+
 export async function startShelf() {
+  if (started) return;
+  started = true;
   if (inDesktopApp) {
     await daemon.onDrop((d) => useShelf.getState().onDrop(d));
   } else {
@@ -377,3 +382,46 @@ export function haveOf(item: ShelfItem, progress: Record<string, Progress>): { h
   return { have: item.have, state: item.transfer, reason: item.reason, speed: 0 };
 }
 
+
+/**
+ * For the floating shelf window, which does not run live.ts: follow the
+ * shelf's events (the app sends this window only those) and refresh when
+ * the daemon comes back.
+ */
+export async function followShelfEvents() {
+  if (following) return;
+  following = true;
+  if (!inDesktopApp) return;
+  await daemon.onEvent((e) => {
+    const s = useShelf.getState();
+    if (e.type === "shelfChanged" || e.type === "lagged" || e.type === "devicesChanged") s.changed();
+    else if (e.type === "shelfProgress") s.onProgress(e.root, e.have, e.total, e.state, e.reason);
+  });
+  await daemon.onLink((link) => link.state === "connected" && useShelf.getState().changed());
+}
+
+/**
+ * Drag an item out of the window. In the app, the page only names the item:
+ * Rust writes it to a staging folder and starts the operating system's drag
+ * (`shelf_drag`). In the browser preview, a picked file is handed to Chrome's
+ * "DownloadURL" drag, which drops it as a file on the desktop.
+ */
+export function dragOut(e: { preventDefault(): void; dataTransfer: DataTransfer }, item: ShelfItem, onError: (why: string) => void) {
+  if (inDesktopApp) {
+    e.preventDefault();
+    daemon.shelfDrag(item.id).catch((err) => onError(errorText(err)));
+    return;
+  }
+  const f = previewFiles.get(item.id);
+  if (!f) {
+    e.preventDefault();
+    return;
+  }
+  e.dataTransfer.effectAllowed = "copy";
+  e.dataTransfer.setData("DownloadURL", `${f.type || "application/octet-stream"}:${f.name}:${URL.createObjectURL(f)}`);
+}
+
+/** The mouse went down on an item that may be dragged out: have it written out already. */
+export function prepareDrag(item: ShelfItem) {
+  if (inDesktopApp) daemon.shelfDragPrepare(item.id).catch(() => {});
+}

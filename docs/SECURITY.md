@@ -649,7 +649,7 @@ Residual risk the user should know about: every member sees every member's healt
   Linux readings are unverified on real machines.
 ```
 
-### Drop: the shared shelf (P3, F4; milestones 1 to 3)
+### Drop: the shared shelf (P3, F4; milestones 1 to 4)
 
 ```
 Feature: put a file, folder, text or link on a shelf every device shows; take it out on
@@ -718,6 +718,21 @@ Mitigations:
     request (`ShelfRead`), only from files the item's verified manifest lists, fetching only
     the chunks that cover the range, into the sealed store (they count towards the item,
     under the same quota and 2 GB rule); nothing is written outside it.
+  - The floating shelf (Alt+Shift+D) is a fourth window with its own capability
+    (capabilities/shelf.json): list, preview, fetch, save, show, copy, add text, the native
+    file dialog, drag out, device names and open_link. Removing and pinning (which change
+    every device), clipboard history, notes, pause and revocation are refused to it. It
+    hears only shelf events, device changes and Lagged. It takes file drops like the main
+    window: paths go to Rust, the page hears names.
+  - Dragging out: the page names an item; Rust writes it from the sealed store into a fresh
+    folder under %TEMP%\Tether-drag (create_new, Mark of the Web, only items that are all
+    here; written when the mouse goes down on the item, so the drag starts at once) and
+    starts the operating system's drag of that file (Copy only), only while the primary mouse
+    button is still held (`tether_os::pointer`): a drag begun after it was let go would drop
+    wherever the cursor happened to be and hold the app's main thread. Staging folders
+    are removed after 10 minutes (the drop target may still be copying) and at the next
+    start. Files dropped back on Tether from that folder are ignored, so an item is not
+    added twice.
 Limits: inline text 64 KiB; item 256 GiB; chunks 256 KiB to 4 MiB; manifest 3.5 MiB; names
   255 bytes; 32 path levels; blob answers bounded by their kind's maximum; 60 s per blob
   answer, 15 s to open a stream; window 16; 3 failures in a row before a peer is skipped.

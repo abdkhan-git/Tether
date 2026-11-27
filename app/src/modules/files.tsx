@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTether } from "@/data/store";
-import { haveOf, useShelf, type PreviewView, type ShelfItem } from "@/data/shelf";
+import { daemon } from "@/data/daemon";
+import { dragOut, haveOf, prepareDrag, useShelf, type PreviewView, type ShelfItem } from "@/data/shelf";
 import { contentOf } from "@/lib/content/detect";
 import { Preview as ContentPreview } from "./clipboard/previews";
 import type { Device } from "@/data/types";
@@ -14,10 +15,10 @@ import type { TetherModule } from "./types";
 
 const spring = { type: "spring", duration: 0.5, bounce: 0.15 } as const;
 
-const kindIcon: Record<ShelfItem["kind"], IconData> = { file: icons.file, folder: icons.folder, text: icons.text, link: icons.link };
+export const kindIcon: Record<ShelfItem["kind"], IconData> = { file: icons.file, folder: icons.folder, text: icons.text, link: icons.link };
 
 /** "leaves in 6 days", "leaves in 5 h". */
-function leaves(at: number, now = Date.now()): string {
+export function leaves(at: number, now = Date.now()): string {
   const s = Math.max(0, at - now) / 1000;
   if (s >= 2 * 86_400) return `leaves in ${Math.floor(s / 86_400)} days`;
   if (s >= 3_600) return `leaves in ${Math.floor(s / 3_600)} h`;
@@ -61,7 +62,7 @@ function ItemRow({ item, devices, selected, onOpen }: { item: ShelfItem; devices
     <motion.li layout="position" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring} className={cn("rounded-[22px] border bg-surface p-4 transition-colors", selected ? "border-foreground/30" : "border-border")}>
       <div className="flex items-center gap-4">
         {/* Files and folders open a preview beside the list. */}
-        <button disabled={inline} onClick={onOpen} title={inline ? undefined : "Preview without saving"} className="flex min-w-0 flex-1 items-center gap-4 rounded-2xl text-left disabled:cursor-default enabled:hover:opacity-80">
+        <button disabled={inline} onClick={onOpen} draggable={!inline && here} onPointerDown={() => !inline && here && prepareDrag(item)} onDragStart={(e) => dragOut(e, item, (why) => toast("Could not drag it out", why))} title={inline ? undefined : here ? "Preview without saving, or drag it out" : "Preview without saving"} className="flex min-w-0 flex-1 items-center gap-4 rounded-2xl text-left disabled:cursor-default enabled:hover:opacity-80">
           <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
             <Icon icon={kindIcon[item.kind]} size={20} />
           </span>
@@ -137,7 +138,7 @@ const DETECT_MAX = 64 << 10;
  * Tether's sealed store; nothing lands in Downloads. Everything here came from
  * another device: text is shown as text, never run or rendered as HTML.
  */
-function PreviewPane({ item, devices, onClose }: { item: ShelfItem; devices: Map<string, Device>; onClose: () => void }) {
+export function PreviewPane({ item, devices, onClose, compact = false }: { item: ShelfItem; devices: Map<string, Device>; onClose: () => void; compact?: boolean }) {
   const { backend } = useShelf();
   const [file, setFile] = useState<string | null>(null);
   const [view, setView] = useState<PreviewView | null>(null);
@@ -167,7 +168,7 @@ function PreviewPane({ item, devices, onClose }: { item: ShelfItem; devices: Map
   const content = useMemo(() => (view?.kind === "text" && view.text.length <= DETECT_MAX ? contentOf(view.text) : null), [view]);
 
   return (
-    <motion.aside initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring} className="sticky top-24 flex max-h-[calc(100vh-8rem)] min-h-[320px] flex-col overflow-hidden rounded-[22px] border border-border bg-surface" aria-label="Preview">
+    <motion.aside initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring} className={cn("flex flex-col overflow-hidden", compact ? "h-full" : "sticky top-24 max-h-[calc(100vh-8rem)] min-h-[320px] rounded-[22px] border border-border bg-surface")} aria-label="Preview">
       <header className="flex items-center gap-2 border-b border-border px-4 py-3">
         {file !== null && item.kind === "folder" && <IconButton icon={icons.chevronRight} className="rotate-180" label="Back to the folder" onClick={() => setFile(null)} />}
         <div className="min-w-0 flex-1">
@@ -272,6 +273,9 @@ function FilesView() {
         subtitle="Put something here on one computer, take it out on another. Items leave after 7 days unless pinned."
         actions={
           <div className="flex items-center gap-2">
+            {backend.live && (
+              <IconButton icon={icons.external} label="Floating shelf (Alt+Shift+D): drop on it and take out over any app" onClick={() => void daemon.showShelf().catch((e) => toast("Could not open the floating shelf", errorText(e)))} />
+            )}
             <Button variant="outline" icon={icons.folder} onClick={() => pick(true)}>
               Add a folder
             </Button>
