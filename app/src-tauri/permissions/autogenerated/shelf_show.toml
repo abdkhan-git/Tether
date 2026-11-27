@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-shelf-show"
+description = "Enables the shelf_show command without any pre-configured scope."
+commands.allow = ["shelf_show"]
+
+[[permission]]
+identifier = "deny-shelf-show"
+description = "Denies the shelf_show command without any pre-configured scope."
+commands.deny = ["shelf_show"]

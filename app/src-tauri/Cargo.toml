@@ -44,3 +44,4 @@ dirs = "7"
 
 # The app's small settings file (notify.rs).
 serde_json = "1"
+rfd = "0.17.2"

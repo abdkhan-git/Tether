@@ -1,6 +1,6 @@
 // Preview data. Replaced by the daemon client once the Tauri IPC layer exists.
 import { defaultDeviceName, os } from "@/lib/platform";
-import type { Clip, Device, OpRow, Transfer, Workspace } from "./types";
+import type { Clip, Device, OpRow, Workspace } from "./types";
 
 const now = Date.now();
 const m = (n: number) => now - n * 60_000;
@@ -51,12 +51,6 @@ export const clips: Clip[] = [
   clip("c15", ME, 180, "export const backoff=(attempt:number,base=250)=>Math.min(base*2**attempt,30_000)"),
   clip("c16", "d-nuc", 240, "relay-ops@example.com"),
   clip("c17", ME, 60 * 29, "Xk9#mQ2$vL7pR4"),
-];
-
-export const transfers: Transfer[] = [
-  { id: "t1", name: "demo-recording.mov", size: 2_400_000_000, from: ME, to: "d-mbp", bytesDone: 1_560_000_000, speed: 112_000_000, state: "active", resumedFrom: 900_000_000, updated: now },
-  { id: "t2", name: "dataset-v3.tar.zst", size: 640_000_000, from: "d-nuc", to: ME, bytesDone: 220_000_000, speed: 0, state: "paused", resumedFrom: 0, updated: m(8) },
-  { id: "t3", name: "Q4-report.pdf", size: 42_000_000, from: "d-mbp", to: ME, bytesDone: 42_000_000, speed: 0, state: "done", resumedFrom: 0, updated: m(34) },
 ];
 
 export const workspaces: Workspace[] = [

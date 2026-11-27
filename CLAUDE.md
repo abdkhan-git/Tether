@@ -4,7 +4,7 @@ Peer-to-peer, end-to-end encrypted sync for clipboard, files and workspaces acro
 
 ## Continuing work
 
-When the owner says "let's continue" (or starts a new session without a specific task), read [docs/HANDOFF.md](docs/HANDOFF.md) first; its "Current state" says where to start (as of 2026-11-27: **F4 Drop, milestone 3**, the Files page, planned in [docs/drop-design.md](docs/drop-design.md)). It holds the current state, the next unchecked step, open decisions and the working agreements. Check it against the code (`git log`, the files it names) before acting. At the end of every task or session, update HANDOFF.md: tick finished steps, rewrite "Current state" and "Next up", add a session-log line. The owner runs git: give commands, never commit, no Claude attribution.
+When the owner says "let's continue" (or starts a new session without a specific task), read [docs/HANDOFF.md](docs/HANDOFF.md) first; its "Current state" says where to start (as of 2026-11-27: **F4 Drop, milestone 4**, the floating shelf and drag out, then F8 Compute; planned in [docs/drop-design.md](docs/drop-design.md)). It holds the current state, the next unchecked step, open decisions and the working agreements. Check it against the code (`git log`, the files it names) before acting. At the end of every task or session, update HANDOFF.md: tick finished steps, rewrite "Current state" and "Next up", add a session-log line. The owner runs git: give commands, never commit, no Claude attribution.
 
 ## Work that needs a second device
 
@@ -36,7 +36,7 @@ Before planning or changing anything, read:
 - `crates/tether-ipc`: the local control protocol (frames, mutual token handshake, requests/replies/events, client) used by the daemon, the CLI and the desktop app.
 - `crates/tether-cli`: the `tether` command (status, devices, history, watch, pair, join, revoke, shelf). A client of the control channel only; everything it prints from the daemon goes through `term::safe` (no terminal escapes).
 - `app/src-tauri`: the `tether-app` crate, the Tauri 2 shell (window, tray). A thin client of the control channel; the page may call only the commands listed in `build.rs` and granted in `capabilities/main.json`, and the window refuses to navigate anywhere but the bundled page. Starts `tetherd --managed` from beside its own executable when no daemon answers.
-- `app`: desktop UI (React + TypeScript + Tailwind v4 + Motion). Pages today: Overview, Clipboard, Notes, Transfers (becoming Files), Workspaces, Devices (with Pulse and the old Diagnostics as "Sync details"); windows: main, quick paste palette (Alt+Shift+V), scratchpad (Alt+Shift+N). Live data from the daemon inside the app, sample data in a plain browser. Features are modules in `app/src/modules/`, registered in `registry.ts`. Read [docs/FRONTEND.md](docs/FRONTEND.md) before touching it: it has the design language (neutral graphite, Apple-like; colour only as a status signal; no gold, purple or blue; no sidebar), the content-aware clipboard engine (`app/src/lib/content/`, unit-tested), platform awareness (owner is on Windows: Ctrl shortcuts, File Explorer wording), the vendored React Bits / Magic UI components, and how to add a module.
+- `app`: desktop UI (React + TypeScript + Tailwind v4 + Motion). Pages today: Overview, Clipboard, Notes, Files (the shared shelf), Workspaces, Devices (with Pulse and the old Diagnostics as "Sync details"); windows: main, quick paste palette (Alt+Shift+V), scratchpad (Alt+Shift+N). Live data from the daemon inside the app, sample data in a plain browser. Features are modules in `app/src/modules/`, registered in `registry.ts`. Read [docs/FRONTEND.md](docs/FRONTEND.md) before touching it: it has the design language (neutral graphite, Apple-like; colour only as a status signal; no gold, purple or blue; no sidebar), the content-aware clipboard engine (`app/src/lib/content/`, unit-tested), platform awareness (owner is on Windows: Ctrl shortcuts, File Explorer wording), the vendored React Bits / Magic UI components, and how to add a module.
 
 ## Commands
 
@@ -55,7 +55,7 @@ cd app && npm run app:build                          # release app and installer
 
 ## Conventions
 
-- **No tab per feature.** New features join an existing page (Pulse lives on Devices; Drop goes in Files, today's Transfers); a new top-level tab only for a separate activity, like Notes. Say which page a feature lives on before building it.
+- **No tab per feature.** New features join an existing page (Pulse lives on Devices; Drop lives in Files); a new top-level tab only for a separate activity, like Notes. Say which page a feature lives on before building it.
 
 - Follow the rules in docs/SECURITY.md on every change: authenticate before serving anything, verify signed operations, never execute received content, gate powerful features behind capabilities that are off by default and confirmed on the affected device, bound every input, no `unsafe` outside the OS-integration crate, never log secrets. New features need a threat model (template in SECURITY.md) and a test or invariant for their security property.
 - Every change to sync logic must keep the simulator green; add an invariant or fault when adding a feature.

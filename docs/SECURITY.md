@@ -649,7 +649,7 @@ Residual risk the user should know about: every member sees every member's healt
   Linux readings are unverified on real machines.
 ```
 
-### Drop: the shared shelf (P3, F4; milestones 1 and 2)
+### Drop: the shared shelf (P3, F4; milestones 1 to 3)
 
 ```
 Feature: put a file, folder, text or link on a shelf every device shows; take it out on
@@ -699,8 +699,15 @@ Mitigations:
     sync requests kept at 64 a second while chunk requests may reach 4,096 a second.
   - Text and links go through the content policy: secrets stay on the device; a link is one
     http(s) URL; text is copied to the clipboard only by an explicit local action.
-  - The page is not involved yet; the app commands (milestone 3) will pass only names, sizes
-    and progress to the page, never file-system access.
+  - The page never names a file on this computer (milestone 3): files reach the shelf only
+    from the operating system, dropped on the main window (Tauri's native drop, handled in
+    Rust; the other windows keep native drop off) or chosen in the native file dialog
+    opened from Rust. There is no command that adds a path. The page sees names, sizes and
+    progress, never paths; saving returns only the name used. "Show in File Explorer" uses
+    the path Rust remembered for an item this window saved, only if it is local (never a
+    network path, which would send the user's credentials) and still there. The nine shelf
+    commands are granted to the main window only; the palette and scratchpad are refused
+    them by Tauri's ACL. Item ids from the page are checked in Rust; text is bounded there.
 Limits: inline text 64 KiB; item 256 GiB; chunks 256 KiB to 4 MiB; manifest 3.5 MiB; names
   255 bytes; 32 path levels; blob answers bounded by their kind's maximum; 60 s per blob
   answer, 15 s to open a stream; window 16; 3 failures in a row before a peer is skipped.

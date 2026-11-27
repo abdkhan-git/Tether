@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-shelf-save"
+description = "Enables the shelf_save command without any pre-configured scope."
+commands.allow = ["shelf_save"]
+
+[[permission]]
+identifier = "deny-shelf-save"
+description = "Denies the shelf_save command without any pre-configured scope."
+commands.deny = ["shelf_save"]

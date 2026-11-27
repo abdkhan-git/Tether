@@ -16,12 +16,14 @@ mod link;
 mod login;
 mod notes;
 mod notify;
+mod shelf;
 mod tray;
 mod view;
 
 use std::sync::Arc;
 
 use tauri::webview::NewWindowResponse;
+use tauri::DragDropEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tether_ipc::{Reply, Request};
 use tracing::{info, warn};
@@ -332,9 +334,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Launch, String> 
     }
 }
 
-/// The rules every Tether window follows: it shows only the bundled page,
-/// opens no new windows, and has no native file drop.
+/// The rules every Tether window follows: it shows only the bundled page and
+/// opens no new windows. Only the main window takes files dropped on it, and
+/// those reach Rust (`shelf::add_paths`), never the page.
 fn guarded<'a>(
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    guarded_with_drop(builder).disable_drag_drop_handler()
+}
+
+fn guarded_with_drop<'a>(
     builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let dev = tauri::is_dev();
@@ -351,7 +360,6 @@ fn guarded<'a>(
             warn!("refused to open a new window");
             NewWindowResponse::Deny
         })
-        .disable_drag_drop_handler()
 }
 
 /// The quick paste palette: a small window over whatever app is in front,
@@ -458,7 +466,9 @@ fn open_palette(app: &AppHandle) {
 }
 
 fn main_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
-    let window = guarded(WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())))
+    // With the native drop handler on, dropped files go to Rust as paths and
+    // the page gets no file data at all.
+    let window = guarded_with_drop(WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())))
         .title("Tether")
         .visible(!hidden)
         // A start at sign-in stays in the tray: no focus taken from what the user is doing.
@@ -469,11 +479,26 @@ fn main_window(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         .build()?;
     // Closing the window hides it; Tether keeps running in the tray.
     let hide = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    let app = app.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = hide.hide();
         }
+        WindowEvent::DragDrop(drop) => match drop {
+            DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
+                let _ = app.emit_to("main", shelf::DROP, shelf::DropView::Over);
+            }
+            DragDropEvent::Leave => {
+                let _ = app.emit_to("main", shelf::DROP, shelf::DropView::Leave);
+            }
+            DragDropEvent::Drop { paths, .. } => {
+                let _ = app.emit_to("main", shelf::DROP, shelf::DropView::Leave);
+                shelf::add_paths(&app, paths.clone());
+            }
+            _ => {}
+        },
+        _ => {}
     });
     Ok(())
 }
@@ -504,6 +529,7 @@ fn main() {
         // The palette and scratchpad shortcuts, registered in `setup`. Rust side only.
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(Shortcuts(std::sync::Mutex::new(Vec::new())))
+        .manage(shelf::Saved::default())
         .manage(LoginEntry(login::entry(&profile)))
         .manage(AppSettings {
             profile: profile.clone(),
@@ -528,6 +554,15 @@ fn main() {
             set_autostart,
             notifications,
             set_notifications,
+            shelf::shelf,
+            shelf::shelf_add_text,
+            shelf::shelf_remove,
+            shelf::shelf_pin,
+            shelf::shelf_fetch,
+            shelf::shelf_copy,
+            shelf::shelf_save,
+            shelf::shelf_show,
+            shelf::shelf_pick,
             copy_here,
             palette_shortcut,
             scratchpad_shortcut,

@@ -4,6 +4,7 @@ import "./index.css";
 import App from "./App";
 import { inDesktopApp } from "./data/daemon";
 import { startMockDaemon } from "./data/store";
+import { startShelf } from "./data/shelf";
 
 // Inside the desktop app the data comes from tetherd. In a plain browser
 // (`npm run dev`) there is no daemon, so preview data stands in for it.
@@ -31,6 +32,8 @@ async function start() {
   } else {
     startMockDaemon();
   }
+  // The shelf (Files page): drops reported by Rust in the app, sample items in a browser.
+  void startShelf();
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <App />

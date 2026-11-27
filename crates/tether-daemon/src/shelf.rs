@@ -520,7 +520,7 @@ impl Ctx {
             bail!("that text is too long for the shelf (64 KB); put it in a file");
         }
         if let Some(kind) = content::secret_kind(text) {
-            bail!("that looks like a {kind}; it stays on this device");
+            bail!("that looks like a secret ({kind}); it stays on this device");
         }
         let kind = if is_link(text) { ShelfKind::Link } else { ShelfKind::Text };
         let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");

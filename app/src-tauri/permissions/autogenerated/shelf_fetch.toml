@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-shelf-fetch"
+description = "Enables the shelf_fetch command without any pre-configured scope."
+commands.allow = ["shelf_fetch"]
+
+[[permission]]
+identifier = "deny-shelf-fetch"
+description = "Denies the shelf_fetch command without any pre-configured scope."
+commands.deny = ["shelf_fetch"]

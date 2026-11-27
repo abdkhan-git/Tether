@@ -60,22 +60,6 @@ export interface Clip {
   fresh?: boolean;
 }
 
-export type TransferState = "active" | "paused" | "done";
-
-export interface Transfer {
-  id: string;
-  name: string;
-  size: number;
-  from: string;
-  to: string;
-  bytesDone: number;
-  speed: number;
-  state: TransferState;
-  /** Bytes already on the receiver before this attempt (resume). */
-  resumedFrom: number;
-  updated: number;
-}
-
 export interface Workspace {
   id: string;
   name: string;

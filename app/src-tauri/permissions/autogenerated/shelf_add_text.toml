@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-shelf-add-text"
+description = "Enables the shelf_add_text command without any pre-configured scope."
+commands.allow = ["shelf_add_text"]
+
+[[permission]]
+identifier = "deny-shelf-add-text"
+description = "Denies the shelf_add_text command without any pre-configured scope."
+commands.deny = ["shelf_add_text"]

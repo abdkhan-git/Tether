@@ -2,6 +2,7 @@ import { useMemo, useRef, type RefObject } from "react";
 import { motion } from "motion/react";
 import { errorText } from "@/data/daemon";
 import { useTether } from "@/data/store";
+import { haveOf, useShelf } from "@/data/shelf";
 import { os } from "@/lib/platform";
 import { newestFirst, type Device } from "@/data/types";
 import { bytes, median, rate, timeAgo } from "@/lib/format";
@@ -199,7 +200,8 @@ function ThisDevice() {
 }
 
 function OverviewView() {
-  const { devices, clips, transfers, me, setPairOpen, setActiveModule, backend } = useTether();
+  const { devices, clips, me, setPairOpen, setActiveModule, backend } = useTether();
+  const { items: shelf, progress } = useShelf();
   const names = useMemo(() => new Map(devices.map((d) => [d.id, d.name])), [devices]);
   const peers = devices.filter((d) => !d.isMe);
   const online = peers.filter((d) => d.connection !== "offline");
@@ -207,7 +209,8 @@ function OverviewView() {
   const rtt = median(measured);
   const totalOps = devices.reduce((n, d) => n + d.seq, 0);
   const latest = [...clips].filter((c) => !c.sensitive).sort(newestFirst).slice(0, 4);
-  const active = transfers.find((t) => t.state === "active") ?? transfers.find((t) => t.state === "paused");
+  const shelfItem = shelf.find((i) => haveOf(i, progress).state === "fetching") ?? shelf[0];
+  const shelfState = shelfItem ? haveOf(shelfItem, progress) : { have: 0, state: null, speed: 0 };
 
   const copyItem = useCopyItem();
 
@@ -268,27 +271,27 @@ function OverviewView() {
           <ThisDevice />
         ) : (
         <div>
-          <SectionLabel action={<button onClick={() => setActiveModule("transfers")} className="text-xs text-muted-foreground transition-colors hover:text-foreground">Open</button>}>Transfer</SectionLabel>
-          {active ? (
+          <SectionLabel action={<button onClick={() => setActiveModule("files")} className="text-xs text-muted-foreground transition-colors hover:text-foreground">Open</button>}>Shelf</SectionLabel>
+          {shelfItem ? (
             <Card pad={20}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="truncate text-[13.5px] font-medium">{active.name}</p>
+                  <p className="truncate text-[13.5px] font-medium">{shelfItem.preview ?? shelfItem.name}</p>
                   <p className="mt-0.5 text-xs text-subtle">
-                    {names.get(active.from) === names.get(me) ? "This device" : names.get(active.from)} → {active.to === me ? "This device" : names.get(active.to)}
+                    {shelfItem.author === me ? "This device" : (names.get(shelfItem.author) ?? "Another device")} · {timeAgo(shelfItem.addedMs)}
                   </p>
                 </div>
-                <span className="font-mono text-xs text-muted-foreground">{active.state === "active" ? rate(active.speed) : "Paused"}</span>
+                <span className="font-mono text-xs text-muted-foreground">{shelfState.state === "fetching" && shelfState.speed > 0 ? rate(shelfState.speed) : bytes(shelfItem.size)}</span>
               </div>
               <div className="mt-5 h-1.5 overflow-hidden rounded-full bg-muted">
-                <motion.div className="h-full rounded-full bg-accent" animate={{ width: `${(active.bytesDone / active.size) * 100}%` }} transition={{ type: "spring", duration: 0.8, bounce: 0 }} />
+                <motion.div className="h-full rounded-full bg-foreground/70" animate={{ width: `${shelfItem.size ? Math.min(100, (shelfState.have / shelfItem.size) * 100) : 100}%` }} transition={{ type: "spring", duration: 0.8, bounce: 0 }} />
               </div>
               <p className="mt-2.5 text-xs text-muted-foreground">
-                {bytes(active.bytesDone)} of {bytes(active.size)}
+                {shelfState.have >= shelfItem.size ? "On this device" : `${bytes(shelfState.have)} of ${bytes(shelfItem.size)}`}
               </p>
             </Card>
           ) : (
-            <Panel className="flex h-[132px] items-center justify-center text-[13px] text-subtle">No transfers right now</Panel>
+            <Panel className="flex h-[132px] items-center justify-center text-[13px] text-subtle">The shelf is empty</Panel>
           )}
         </div>
         )}

@@ -61,7 +61,7 @@ Each feature is something the user does in the Tether window or tray, not only s
 | Tray | Pause sync, open at sign-in, notifications | P1 | Done |
 | Notes | Write notes that merge live across devices, offline included; Markdown and checklists; notebooks, pins, trash; history and restore; who wrote what; floating scratchpad (Alt+Shift+N) | F11 | Done (single machine; the two-machine check waits for the laptop) |
 | Devices (Pulse) | Each device's health on its Devices card (CPU, memory, storage, battery, uptime, OS); "not responding" within seconds; wake a sleeping one; low-storage notices; CPU on the Overview. Diagnostics folded in as "Sync details". Not a tab of its own | F10 | Done (single machine; jobs and transfers join it with Compute and Drop) |
-| Shelf | Drag anything onto the shelf; drag it out on another computer. Lives in Files (today's Transfers) plus a floating shelf | F4 | In progress: core and daemon done (`tether shelf` in the CLI); Files page next |
+| Shelf | Drag anything onto the shelf; drag it out on another computer. Lives in Files (today's Transfers) plus a floating shelf | F4 | In progress: core, daemon and the Files page done; floating shelf and drag out next |
 | Compute | Run a supported job on the best device; watch it; cancel | F8 | Planned (P3) |
 | Desk | One keyboard and mouse across both screens | F2 | Planned (P4, needs both machines side by side) |
 | Network | Share `localhost:3000` with your other devices | F3 | Planned (P4) |

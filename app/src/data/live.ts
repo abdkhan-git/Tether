@@ -7,6 +7,7 @@ import { daemon, errorText, type DaemonEvent } from "./daemon";
 import { applyItemChange, clipOf, devicesOf, heldBecause, itemOf, mergeClips, nearbyOf, shortId, withArticle } from "./map";
 import { useTether, type Backend } from "./store";
 import { noteEvents, useNotes } from "./notes";
+import { useShelf } from "./shelf";
 
 /** Items fetched per history page (the daemon's maximum). */
 const PAGE = 100;
@@ -97,8 +98,15 @@ function onEvent(e: DaemonEvent) {
     case "noteNoop":
       noteEvents.noop(e.note, e.editor, e.n);
       break;
+    case "shelfChanged":
+      useShelf.getState().changed();
+      break;
+    case "shelfProgress":
+      useShelf.getState().onProgress(e.root, e.have, e.total, e.state, e.reason);
+      break;
     case "lagged":
       void refreshAll();
+      useShelf.getState().changed();
       noteEvents.reopenAll();
       useNotes.getState().changed();
       break;
@@ -170,7 +178,6 @@ export async function connectDaemon(): Promise<void> {
     nearby: [],
     clips: [],
     historyNext: null,
-    transfers: [],
     workspaces: [],
     ops: [],
   });
@@ -198,6 +205,7 @@ export async function connectDaemon(): Promise<void> {
       // The daemon may have restarted, or events were missed while away.
       noteEvents.reopenAll();
       useNotes.getState().changed();
+      useShelf.getState().changed();
     } else set({ link });
   });
   // The first `status` call also starts the daemon if none is running.

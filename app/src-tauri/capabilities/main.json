@@ -36,6 +36,15 @@
     "allow-autostart",
     "allow-set-autostart",
     "allow-notifications",
-    "allow-set-notifications"
+    "allow-set-notifications",
+    "allow-shelf",
+    "allow-shelf-add-text",
+    "allow-shelf-remove",
+    "allow-shelf-pin",
+    "allow-shelf-fetch",
+    "allow-shelf-copy",
+    "allow-shelf-save",
+    "allow-shelf-show",
+    "allow-shelf-pick"
   ]
 }

@@ -36,6 +36,15 @@ const COMMANDS: &[&str] = &[
     "set_autostart",
     "notifications",
     "set_notifications",
+    "shelf",
+    "shelf_add_text",
+    "shelf_remove",
+    "shelf_pin",
+    "shelf_fetch",
+    "shelf_copy",
+    "shelf_save",
+    "shelf_show",
+    "shelf_pick",
 ];
 
 fn main() {

@@ -109,6 +109,36 @@ export interface NoteMetaChange {
   trashed?: boolean;
 }
 
+/** An item on the shared shelf (Drop), as `shelf::ShelfItemView` sends it. */
+export interface ShelfItem {
+  /** "author:seq" */
+  id: string;
+  author: string;
+  kind: "file" | "folder" | "text" | "link";
+  name: string;
+  size: number;
+  /** Names the item's bytes; progress events refer to it. */
+  root: string;
+  preview: string | null;
+  addedMs: number;
+  pinned: boolean;
+  expiresMs: number | null;
+  /** Bytes of it on this device. */
+  have: number;
+  transfer: "fetching" | "waiting" | "failed" | null;
+  reason: string | null;
+  /** Saved by this window in this run: it can be shown in File Explorer. */
+  saved: boolean;
+}
+
+/** Files dropped on the window or picked: what became of each, by name. */
+export type DropView =
+  | { state: "over" }
+  | { state: "leave" }
+  | { state: "adding"; name: string }
+  | { state: "added"; name: string; id: string }
+  | { state: "failed"; name: string; reason: string };
+
 export type DaemonEvent =
   | { type: "clipboard"; item: DaemonClip }
   | { type: "historyChanged" }
@@ -160,6 +190,16 @@ export const daemon = {
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   notifications: () => invoke<boolean>("notifications"),
   setNotifications: (enabled: boolean) => invoke<boolean>("set_notifications", { enabled }),
+  shelf: () => invoke<ShelfItem[]>("shelf"),
+  shelfAddText: (text: string) => invoke<string>("shelf_add_text", { text }),
+  shelfRemove: (id: string) => invoke<void>("shelf_remove", { id }),
+  shelfPin: (id: string, pinned: boolean) => invoke<void>("shelf_pin", { id, pinned }),
+  shelfFetch: (id: string) => invoke<void>("shelf_fetch", { id }),
+  shelfCopy: (id: string) => invoke<void>("shelf_copy", { id }),
+  shelfSave: (id: string) => invoke<string>("shelf_save", { id }),
+  shelfShow: (id: string) => invoke<void>("shelf_show", { id }),
+  shelfPick: (folder: boolean) => invoke<void>("shelf_pick", { folder }),
+  onDrop: (f: (d: DropView) => void): Promise<UnlistenFn> => listen<DropView>("tether://drop", (e) => f(e.payload)),
   onEvent: (f: (e: DaemonEvent) => void): Promise<UnlistenFn> => listen<DaemonEvent>("tether://event", (e) => f(e.payload)),
   onLink: (f: (s: LinkState) => void): Promise<UnlistenFn> => listen<LinkState>("tether://link", (e) => f(e.payload)),
 };

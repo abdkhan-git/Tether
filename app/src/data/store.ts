@@ -2,7 +2,7 @@ import { create } from "zustand";
 import * as mock from "./mock";
 import { contentOf } from "@/lib/content/detect";
 import type { Cursor } from "./daemon";
-import type { Clip, Device, LinkState, OpRow, PairCode, Toast, Transfer, Workspace } from "./types";
+import type { Clip, Device, LinkState, OpRow, PairCode, Toast, Workspace } from "./types";
 
 type Theme = "dark" | "light";
 
@@ -86,7 +86,6 @@ export interface TetherState {
   notifications: boolean | null;
   /** Tether opens at sign-in. Null where that cannot be known (browser preview). */
   autostart: boolean | null;
-  transfers: Transfer[];
   workspaces: Workspace[];
   ops: OpRow[];
   toasts: Toast[];
@@ -110,9 +109,6 @@ export interface TetherState {
   updateClip: (id: string, patch: Partial<Clip>) => void;
   deleteClip: (id: string) => void;
 
-  toggleTransfer: (id: string) => void;
-  cancelTransfer: (id: string) => void;
-  sendFile: (name: string, size: number, to: string) => void;
 
   captureWorkspace: (name: string) => void;
   revokeDevice: (id: string) => Promise<void>;
@@ -180,7 +176,6 @@ export const useTether = create<TetherState>((set, get) => ({
   notifications: null,
   paletteShortcut: null,
   scratchpadShortcut: null,
-  transfers: mock.transfers,
   workspaces: mock.workspaces,
   ops: mock.ops,
   toasts: [],
@@ -239,27 +234,6 @@ export const useTether = create<TetherState>((set, get) => ({
   updateClip: (id, patch) => set((s) => ({ clips: s.clips.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
   deleteClip: (id) => set((s) => ({ clips: s.clips.filter((c) => c.id !== id) })),
 
-  toggleTransfer: (id) =>
-    set((s) => ({
-      transfers: s.transfers.map((t) =>
-        t.id !== id || t.state === "done"
-          ? t
-          : t.state === "active"
-            ? { ...t, state: "paused", speed: 0 }
-            : { ...t, state: "active", speed: 96_000_000, resumedFrom: t.bytesDone },
-      ),
-    })),
-
-  cancelTransfer: (id) => set((s) => ({ transfers: s.transfers.filter((t) => t.id !== id) })),
-
-  sendFile: (name, size, to) =>
-    set((s) => ({
-      transfers: [
-        { id: `t${Date.now()}`, name, size, from: s.me, to, bytesDone: 0, speed: 85_000_000, state: "active", resumedFrom: 0, updated: Date.now() },
-        ...s.transfers,
-      ],
-    })),
-
   captureWorkspace: (name) =>
     set((s) => ({
       workspaces: [
@@ -281,10 +255,9 @@ export const useTether = create<TetherState>((set, get) => ({
 }));
 
 /**
- * Stand-in for the daemon in the browser preview: peers copy things,
- * transfers progress and latency wobbles. The desktop app uses `live.ts`.
+ * Stand-in for the daemon in the browser preview: peers copy things
+ * and latency wobbles. The desktop app uses `live.ts`.
  */
-const NOMINAL_SPEED = 100_000_000;
 const baseLatency = new Map<string, number>();
 
 function wobbleLatency(d: Device): number {
@@ -307,16 +280,9 @@ export function startMockDaemon(): () => void {
 
   let ticks = 0;
   const tick = setInterval(() => {
-    // Latency is re-sampled every 2.5 s; transfers advance every 500 ms.
+    // Latency and CPU are re-sampled every 2.5 s.
     const sampleLatency = ticks++ % 5 === 0;
     useTether.setState((s) => ({
-      transfers: s.transfers.map((t) => {
-        if (t.state !== "active") return t;
-        // Pull toward a nominal LAN speed so the wobble never drifts away.
-        const speed = Math.round(t.speed * 0.8 + NOMINAL_SPEED * (0.85 + Math.random() * 0.3) * 0.2);
-        const bytesDone = Math.min(t.size, t.bytesDone + speed / 2);
-        return bytesDone >= t.size ? { ...t, bytesDone, speed: 0, state: "done", updated: Date.now() } : { ...t, bytesDone, speed };
-      }),
       devices: !sampleLatency
         ? s.devices
         : s.devices.map((d) => {

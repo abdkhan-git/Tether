@@ -71,7 +71,7 @@ Pages use the wrappers in `components/ui.tsx` (`Card`, `PrimaryAction`, `IconBut
 
 ## Adding a feature (module)
 
-**First decide where it lives.** Most features belong on a page that exists (Pulse on Devices, the shelf in Transfers, Handoff in Workspaces) and are built as a section or panel of it, not a module of their own: the top navigation must not grow a tab per feature (owner, 2026-11-26). A new module is for a separate activity, like Notes.
+**First decide where it lives.** Most features belong on a page that exists (Pulse on Devices, the shelf in Files, Handoff in Workspaces) and are built as a section or panel of it, not a module of their own: the top navigation must not grow a tab per feature (owner, 2026-11-26). A new module is for a separate activity, like Notes.
 
 Tether is a set of modules on one synced core. The top navigation, the search flyout and the Modules page are all generated from a registry, so a new module touches three places:
 
@@ -108,24 +108,32 @@ Users can turn any non-core module off from the Modules page (the grid button in
 
 ### Planned modules
 
-`app/src/modules/planned.ts` lists features that are designed but not built, in the order agreed in ROADMAP.md (Pulse, Compute, Drive, Rules, Timeline, then Vault and Spaces; Notes is built). Each needs its own threat model before it is built. Drop (the shared shelf) grows out of the Transfers module and Handoff out of Workspaces; both are shown under "Coming" inside the app.
+`app/src/modules/planned.ts` lists features that are designed but not built, in the order agreed in ROADMAP.md (Pulse, Compute, Drive, Rules, Timeline, then Vault and Spaces; Notes is built). Each needs its own threat model before it is built. Drop (the shared shelf) is the Files page (it replaced Transfers); Handoff grows out of Workspaces and is shown under "Coming" inside the app.
 
 ## Data layer
 
-`app/src/data/store.ts` is a zustand store of devices, clips, transfers, workspaces and log operations, plus a `Backend`: what the UI asks of whoever holds the data (revoke, pause, pair, join, pin, delete, older history, open a link, open at sign-in).
+`app/src/data/store.ts` is a zustand store of devices, clips, workspaces and log operations (the shelf and notes have stores of their own, `shelf.ts` and `notes.ts`), plus a `Backend`: what the UI asks of whoever holds the data (revoke, pause, pair, join, pin, delete, older history, open a link, open at sign-in).
 
 - **In the desktop app** (`main.tsx` checks `inDesktopApp`), `live.ts` swaps in the daemon backend. `daemon.ts` is the typed bridge: one function per Tauri command, and listeners for `tether://event` (new copies, device changes, pause) and `tether://link` (whether the daemon can be reached). `map.ts` turns daemon shapes into UI shapes and is unit-tested. Round trips are re-read every 3 s while the window is visible.
 - **In a browser**, the preview backend and `startMockDaemon()` simulate peers copying text, transfer progress and latency jitter.
 
 Modules carry `daemon: true` when the daemon implements what they show (Overview, Clipboard, Notes, Devices). Diagnostics is no longer a module: it is the "Sync details" section at the bottom of Devices.
 
+### Files: the shared shelf (`app/src/modules/files.tsx`, `app/src/data/shelf.ts`)
+
+- **What it shows:** files and folders, then text and links, newest first, each with who put it there, when, and when it leaves (or "pinned"). Files show Save once they are here (then "Show in File Explorer"), Get when they are not (bigger than 64 MB, or never fetched), a progress bar with speed while fetching, "Waiting for a device…" or the reason it stopped. Text has Copy, links Open and Copy. Pin and remove on every item.
+- **Adding:** "Add files" and "Add a folder" open the native dialog from Rust (`rfd`); files dropped anywhere on the main window are handled by Tauri's native drop in Rust (`shelf::add_paths`) and the page only hears their names (`tether://drop`: over, leave, adding, added, failed). Dragging files over the window switches to Files. Text goes in the field at the top. The page never sees a path and has no file-system access; there is no command that adds a file by path.
+- **Saving:** to Downloads\Tether, marked as downloaded; the command returns only the name used. "Show in File Explorer" works for items this window saved in this run, by the path Rust remembered (local paths only, never a network path).
+- **Progress:** `shelfProgress` events update a per-item record between list refreshes (`haveOf` takes the freshest); `shelfChanged` refreshes the list.
+- **Preview:** sample items in the browser, one fetching; drops in the browser preview use the page's own drop handler, as the app's do not reach the page.
+
 ### Devices and Pulse (`app/src/modules/devices/`)
 
-Each card shows the device's health (CPU, memory, storage as thin neutral bars that turn red only for a problem: CPU at 95 % or more, low storage), uptime, battery, OS, a round-trip sparkline, and a note when its heartbeats go quiet ("Quieter than usual", "Not responding"). An offline device that has reported an adapter address gets a Wake button. While the page is open it calls `watch_devices` every 4 s, so every device samples every 2 s; otherwise every 30 s. "Sync details" (folded away) holds the version vectors and the operation log that were the Diagnostics page. Inside the app the others (Transfers, Workspaces) are listed under "Coming" on the Modules page instead of showing sample data. Pin and "Delete everywhere" go through the daemon (signed operations merged on every device; see SECURITY.md, "Pins and deletes"). "Keep on this device" for an item already synced and "push to one device" are preview-only and hidden in the app.
+Each card shows the device's health (CPU, memory, storage as thin neutral bars that turn red only for a problem: CPU at 95 % or more, low storage), uptime, battery, OS, a round-trip sparkline, and a note when its heartbeats go quiet ("Quieter than usual", "Not responding"). An offline device that has reported an adapter address gets a Wake button. While the page is open it calls `watch_devices` every 4 s, so every device samples every 2 s; otherwise every 30 s. "Sync details" (folded away) holds the version vectors and the operation log that were the Diagnostics page. Inside the app the others (Workspaces) are listed under "Coming" on the Modules page instead of showing sample data. Pin and "Delete everywhere" go through the daemon (signed operations merged on every device; see SECURITY.md, "Pins and deletes"). "Keep on this device" for an item already synced and "push to one device" are preview-only and hidden in the app.
 
 ### The desktop shell (`app/src-tauri`)
 
-- **Commands:** `watch_devices`, `wake_device`, `status`, `devices`, `history`, `pair`, `join`, `revoke`, `rename_device`, `set_paused`, `set_pinned`, `delete_item`, `send_item`, `copy_here`, `open_link`, `autostart`, `set_autostart`, `notifications`, `set_notifications`, `palette_shortcut`, `scratchpad_shortcut`, `show_scratchpad`, the notes commands (`notes`, `note_create`, `note_open`, `note_edit`, `note_meta`, `note_history`, `note_at`, `note_restore`), and the scratchpad window's two (`scratch_open`, `scratch_edit`), and nothing else. Adding one means adding it to `generate_handler!` in `main.rs`, to `COMMANDS` in `build.rs`, and its `allow-<name>` permission to the capability of each window that needs it (`capabilities/main.json`, `capabilities/palette.json`); without all three the page cannot call it.
+- **Commands:** `watch_devices`, `wake_device`, `status`, `devices`, `history`, `pair`, `join`, `revoke`, `rename_device`, `set_paused`, `set_pinned`, `delete_item`, `send_item`, `copy_here`, `open_link`, `autostart`, `set_autostart`, `notifications`, `set_notifications`, `palette_shortcut`, `scratchpad_shortcut`, `show_scratchpad`, the notes commands (`notes`, `note_create`, `note_open`, `note_edit`, `note_meta`, `note_history`, `note_at`, `note_restore`), the shelf commands (`shelf`, `shelf_add_text`, `shelf_remove`, `shelf_pin`, `shelf_fetch`, `shelf_copy`, `shelf_save`, `shelf_show`, `shelf_pick`; main window only), and the scratchpad window's two (`scratch_open`, `scratch_edit`), and nothing else. Adding one means adding it to `generate_handler!` in `main.rs`, to `COMMANDS` in `build.rs`, and its `allow-<name>` permission to the capability of each window that needs it (`capabilities/main.json`, `capabilities/palette.json`); without all three the page cannot call it.
 - **Rules for the page** (SECURITY.md, "Desktop app"): no remote content, no inline `<style>` or `<script>` (the CSP blocks them), links only through `backend.openLink`, never `window.open` or `<a href>` to outside pages (the window refuses to navigate away from the app).
 - **Window:** closing it hides it to the tray. Tray menu: Open Tether, Pause sync, Quit Tether. Its state always comes from the daemon.
 - **Quick paste palette:** a second window (label `palette`, `app/src/palette/`), hidden until Alt+Shift+V; `main.tsx` mounts the palette instead of the app in that window (or with `?palette` in the browser preview). Its capability grants only status, devices, history and `copy_here`. Copying a history item here (palette, "Copy to this PC", search) goes through the daemon (`copy_here`), so it is not recorded as a new copy; derived text (formatted JSON, a link without trackers) still uses the browser clipboard, because it is new content.
@@ -135,7 +143,7 @@ Each card shows the device's health (CPU, memory, storage as thin neutral bars t
 ## Known gaps
 
 - Native window chrome for now: no Mica/vibrancy, no custom title bar, no global hotkey. The title bar still carries `data-tauri-drag-region` for later.
-- File transfer and workspace capture are UI only; the daemon does not implement them yet.
+- Workspace capture is UI only; the daemon does not implement it yet.
 - "Show in File Explorer" for copied paths is not offered: a network path from another device would leak the NTLM hash. It needs a local-paths-only check.
 - Other devices' OS, names you choose for them, and their version vectors are not reported by the daemon yet.
 - The JS bundle is about 245 KB gzipped. That's fine for a local app, but worth code-splitting per module if it grows.
