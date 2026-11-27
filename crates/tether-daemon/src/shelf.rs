@@ -18,7 +18,7 @@
 //! - **Garbage collection** deletes blobs no live item uses (removed, expired,
 //!   from a revoked device), sparing anything written in the last hour.
 //! - **Quota**: the store holds at most 10 GB or 10 % of its disk, whichever
-//!   is smaller, and never fetches below the low-storage line Pulse uses.
+//!   is smaller, and a fetch never leaves less than 2 GB free on the disk.
 //! - **Saving out** assembles a fetched item from verified chunks into a new
 //!   file (or folder) under Downloads\Tether, with names rebuilt to be safe,
 //!   never overwriting anything, and marked as downloaded on Windows.
@@ -50,6 +50,9 @@ use crate::net;
 
 /// The shelf store's cap: this, or a tenth of its disk, whichever is smaller.
 pub const QUOTA_MAX: u64 = 10_000_000_000;
+/// A fetch never leaves less than this free on the disk (decided with the
+/// owner, 2026-11-27, instead of Pulse's 5 GB / 5 % warning line).
+pub const KEEP_FREE: u64 = 2_000_000_000;
 /// Blobs written this recently are never collected (an item being added or
 /// fetched has blobs that no live item names yet).
 const GC_GRACE: Duration = Duration::from_secs(3600);
@@ -87,7 +90,10 @@ struct Serving {
 #[derive(Clone, Copy)]
 struct Space {
     cap: u64,
-    low: bool,
+    /// Free bytes on the disk at the last reading (`None` in memory), and
+    /// what the store held then.
+    free: Option<u64>,
+    used_at_read: u64,
     read: Option<Instant>,
 }
 
@@ -115,7 +121,7 @@ impl Shelf {
             manifests: Mutex::new(HashMap::new()),
             transfers: Mutex::new(HashMap::new()),
             serving: RwLock::new(Serving::default()),
-            space: Mutex::new(Space { cap: QUOTA_MAX, low: false, read: None }),
+            space: Mutex::new(Space { cap: QUOTA_MAX, free: None, used_at_read: 0, read: None }),
             wake: Notify::new(),
             permits: Mutex::new(HashMap::new()),
         }
@@ -163,7 +169,7 @@ impl Shelf {
                 .is_some_and(|m| m.entries.iter().flat_map(|e| &e.chunks).all(|c| self.store.has(Blob::Chunk, &c.hash)))
     }
 
-    /// The cap and whether the disk is low, read again every few seconds.
+    /// The cap and the disk's free space, read again every few seconds.
     fn space(&self) -> Space {
         let mut s = lock(&self.space);
         if s.read.is_some_and(|t| t.elapsed() < SPACE_EVERY) {
@@ -171,20 +177,29 @@ impl Shelf {
         }
         if let Some((free, total)) = self.store.dir().and_then(tether_os::health::disk_space) {
             s.cap = QUOTA_MAX.min(total / 10);
-            s.low =
-                tether_core::pulse::Health { disk_free: free, disk_total: total, ..Default::default() }.low_storage();
+            s.free = Some(free);
+            s.used_at_read = self.store.bytes();
         }
         s.read = Some(Instant::now());
         *s
     }
 
-    /// Room for `more` bytes in the store, or why not.
+    /// Room for `more` bytes in the store, or why not: within the quota, and
+    /// leaving at least [`KEEP_FREE`] on the disk (decided with the owner).
     fn room_for(&self, more: u64) -> Result<()> {
         let space = self.space();
-        if space.low {
-            bail!("this device is low on disk space");
-        }
         let used = self.store.bytes();
+        if let Some(free) = space.free {
+            // Free space is read every few seconds; count what was written since.
+            let free_now = free.saturating_sub(used.saturating_sub(space.used_at_read));
+            if free_now.saturating_sub(more) < KEEP_FREE {
+                bail!(
+                    "this device is low on disk space ({} MB free; the shelf keeps {} GB free)",
+                    free_now / 1_000_000,
+                    KEEP_FREE / 1_000_000_000
+                );
+            }
+        }
         if used.saturating_add(more) > space.cap {
             bail!("the shelf store is full ({} MB of {} MB)", used / 1_000_000, space.cap / 1_000_000);
         }

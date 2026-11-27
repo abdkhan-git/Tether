@@ -84,7 +84,7 @@ Not done yet:
 - **Features join existing pages; no tab per feature.** Pulse lives on Devices, Drop in Files (today's Transfers), Handoff in Workspaces; a new top-level tab only for a separate activity (Notes).
 - **Notes (F11)** use a Fugue CRDT between devices and operational transformation between an editor and its daemon; the scratchpad is one note every group shares from the start.
 - **Pulse (F10):** heartbeats as QUIC datagrams, never in the log; a phi-accrual failure detector; Wake-on-LAN only to addresses a member reported about itself.
-- **Drop (F4), decided with the owner:** items up to 64 MB fetched ahead, bigger ones when taken; unpinned items leave after 7 days; taken-out files go to Downloads\\Tether with the Mark of the Web; the bytes never enter the log.
+- **Drop (F4), decided with the owner:** items up to 64 MB fetched ahead, bigger ones when taken; unpinned items leave after 7 days; taken-out files go to Downloads\\Tether with the Mark of the Web; the bytes never enter the log; a fetch never leaves less than 2 GB free on the disk (2026-11-27, replacing Pulse's 5 GB / 5 % line, which the owner's desktop is below). Order after P3 (2026-11-27): finish Drop, then Compute, then F3 localhost bridge, F12 Drive, and F2 Flow when the laptop is beside the desktop.
 
 ## Build status (2026-11-26)
 

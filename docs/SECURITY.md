@@ -691,7 +691,7 @@ Mitigations:
     database key, with its kind and hash as associated data (a file renamed or swapped fails
     to open and is deleted). Ephemeral daemons keep chunks in memory.
   - Bounded: the store holds at most 10 GB or 10 % of its disk, whichever is smaller, and
-    fetches nothing while the disk is below Pulse's low-storage line (5 GB or 5 % free);
+    never fetches so much that less than 2 GB would stay free on its disk (owner, 2026-11-27);
     a transfer stopped this way waits until the user asks again. Garbage collection deletes
     blobs no live item uses (sparing the last hour's writes).
   - Sync is never starved: at most 16 chunk requests in flight per connection across all

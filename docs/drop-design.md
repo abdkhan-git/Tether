@@ -7,7 +7,7 @@ Drag a file, folder, screenshot, link or text onto a shelf on one computer; open
 - **Fetching:** items up to 64 MB come over in the background as soon as they appear (instant and available offline); bigger ones come when taken out.
 - **Expiry:** an unpinned item tidies itself away after 7 days, on every device; pinned items stay.
 - **Taking out:** files go to **Downloads\Tether** (marked as downloaded); dragging out puts them wherever they are dropped.
-- **Quota (default, adjustable later):** the shelf store keeps at most 10 GB or 10 % of the disk, whichever is smaller, and never fetches below the low-storage line.
+- **Quota (default, adjustable later):** the shelf store keeps at most 10 GB or 10 % of the disk, whichever is smaller, and never fetches so much that less than 2 GB would stay free on the disk (changed 2026-11-27 from Pulse's low-storage line, which the owner's own desktop is below).
 
 ## What has to be true
 
@@ -46,7 +46,7 @@ The shelf is a function of the operations held (adds minus removed or expired, p
 
 - **Chunk store:** `%LOCALAPPDATA%\Tether\<profile>\chunks\`, one file per chunk named by its hash, each sealed with XChaCha20-Poly1305 under the database key with the hash as associated data (a chunk moved or swapped fails to open). Identical content from any item is stored once.
 - **Garbage collection is local:** a chunk no live item references is deleted. Removal, expiry and revocation all just make items not live. This is why Drop does **not** need log compaction (P2.2) first: the bulky part never enters the log, and a shelf operation is ~200 bytes (50 items a day is ~3.6 MB a year of log). Compaction stays its own P2 item.
-- **Quota:** the shelf store has a cap (default below); fetching refuses to go past it or below the low-storage line Pulse uses (5 % or 5 GB free), and says so.
+- **Quota:** the shelf store has a cap (default below); fetching refuses to go past it or to leave less than 2 GB free on the disk, and says so.
 
 ## Taking an item out
 
