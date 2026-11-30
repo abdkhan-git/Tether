@@ -75,7 +75,7 @@ async fn next<T>(events: &mut Events, limit: Duration, mut f: impl FnMut(Event) 
 
 async fn ended(events: &mut Events, job: JobRef, limit: Duration) -> Outcome {
     next(events, limit, |e| match e {
-        Event::JobEnded { job: j, outcome } if j == job => Some(outcome),
+        Event::JobEnded { job: j, outcome, .. } if j == job => Some(outcome),
         _ => None,
     })
     .await

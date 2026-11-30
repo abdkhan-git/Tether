@@ -50,6 +50,15 @@ const COMMANDS: &[&str] = &[
     "shelf_preview",
     "shelf_drag",
     "shelf_drag_prepare",
+    "jobs",
+    "job_choices",
+    "job_submit",
+    "job_cancel",
+    "job_answer",
+    "tasks",
+    "task_offer",
+    "grants",
+    "grant_set",
 ];
 
 fn main() {

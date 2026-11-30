@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-task-offer"
+description = "Enables the task_offer command without any pre-configured scope."
+commands.allow = ["task_offer"]
+
+[[permission]]
+identifier = "deny-task-offer"
+description = "Denies the task_offer command without any pre-configured scope."
+commands.deny = ["task_offer"]

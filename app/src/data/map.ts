@@ -51,6 +51,8 @@ export function devicesOf(list: DaemonDevice[], thisOs: OS, previous: Device[], 
         health: pulse?.health ?? null,
         liveness: connected && !isMe ? (pulse?.liveness ?? null) : null,
         wakeable: !connected && !!pulse?.wakeable,
+        offers: pulse?.offers ?? [],
+        jobs: pulse?.jobs ?? 0,
       } satisfies Device;
     })
     .sort((a, b) => Number(b.isMe) - Number(a.isMe));

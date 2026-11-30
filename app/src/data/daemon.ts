@@ -55,6 +55,9 @@ export interface DaemonPulse {
   heardMsAgo: number | null;
   liveness: "live" | "suspect" | "down" | null;
   wakeable: boolean;
+  /** Compute: job types it offers, and jobs it reports running or waiting. Absent from older daemons. */
+  offers?: string[];
+  jobs?: number;
 }
 
 export interface Cursor {
@@ -138,6 +141,61 @@ export type PreviewView =
   | { kind: "image"; dataUrl: string; size: number }
   | { kind: "none"; size: number; reason: string };
 
+/** A job (Compute), as `jobs::JobView` sends it. */
+export interface JobView {
+  /** "requester:seq" */
+  id: string;
+  requester: string;
+  worker: string;
+  /** "zip", "jpeg:1920" ... */
+  preset: string;
+  task: string;
+  /** The input, a shelf item. */
+  inputId: string;
+  inputName: string | null;
+  submittedMs: number;
+  state: "open" | "cancelling" | "done" | "failed" | "refused" | "cancelled" | "lost";
+  reason: string | null;
+  /** The result, a shelf item, once done. */
+  outputId: string | null;
+  phase: JobPhase | null;
+  permille: number | null;
+  /** This device's user is being asked whether it may run here. */
+  askingHere: boolean;
+}
+
+export type JobPhase = "queued" | "asking" | "fetching" | "running" | "finishing";
+
+export interface JobStatusView {
+  id: string;
+  phase: JobPhase;
+  permille: number;
+}
+
+/** A device that could run a job, best first (`jobs::ChoiceView`). */
+export interface JobChoice {
+  device: string;
+  /** It would ask its user first. */
+  asks: boolean;
+  own: boolean;
+  estimateMs: number;
+  /** On a low battery and not charging: ranked last. */
+  lowBattery: boolean;
+}
+
+export interface TasksView {
+  /** This system has the job sandbox. */
+  supported: boolean;
+  offered: string[];
+}
+
+/** "always allow": `to` may run `task` on `on` without asking. */
+export interface GrantView {
+  on: string;
+  to: string;
+  task: string;
+}
+
 /** Files dropped on the window or picked: what became of each, by name. */
 export type DropView =
   | { state: "over" }
@@ -160,6 +218,8 @@ export type DaemonEvent =
   | { type: "noteNoop"; note: string; editor: string; n: number }
   | { type: "shelfChanged" }
   | { type: "shelfProgress"; root: string; have: number; total: number; state: "fetching" | "waiting" | "failed" | null; reason: string | null }
+  | { type: "jobsChanged" }
+  | { type: "jobProgress"; worker: string; jobs: JobStatusView[] }
   | { type: "lagged" };
 
 export const daemon = {
@@ -213,6 +273,15 @@ export const daemon = {
   shelfDrag: (id: string) => invoke<void>("shelf_drag", { id }),
   shelfDragPrepare: (id: string) => invoke<void>("shelf_drag_prepare", { id }),
   onDrop: (f: (d: DropView) => void): Promise<UnlistenFn> => listen<DropView>("tether://drop", (e) => f(e.payload)),
+  jobs: () => invoke<JobView[]>("jobs"),
+  jobChoices: (item: string, preset: string) => invoke<JobChoice[]>("job_choices", { item, preset }),
+  jobSubmit: (item: string, preset: string, worker: string | null) => invoke<string>("job_submit", { item, preset, worker }),
+  jobCancel: (job: string) => invoke<void>("job_cancel", { job }),
+  jobAnswer: (job: string, answer: "once" | "always" | "deny") => invoke<void>("job_answer", { job, answer }),
+  tasks: () => invoke<TasksView>("tasks"),
+  taskOffer: (task: string, offered: boolean) => invoke<TasksView>("task_offer", { task, offered }),
+  grants: () => invoke<GrantView[]>("grants"),
+  grantSet: (to: string, task: string, allowed: boolean) => invoke<void>("grant_set", { to, task, allowed }),
   onEvent: (f: (e: DaemonEvent) => void): Promise<UnlistenFn> => listen<DaemonEvent>("tether://event", (e) => f(e.payload)),
   onLink: (f: (s: LinkState) => void): Promise<UnlistenFn> => listen<LinkState>("tether://link", (e) => f(e.payload)),
 };

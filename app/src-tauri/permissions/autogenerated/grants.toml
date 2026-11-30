@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grants"
+description = "Enables the grants command without any pre-configured scope."
+commands.allow = ["grants"]
+
+[[permission]]
+identifier = "deny-grants"
+description = "Denies the grants command without any pre-configured scope."
+commands.deny = ["grants"]

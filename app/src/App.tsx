@@ -6,6 +6,7 @@ import { useUsableModules } from "@/modules/registry";
 import { modulesPageModule } from "@/modules/modules-page";
 import { LinkBanner } from "@/components/LinkBanner";
 import { PairDialog } from "@/components/PairDialog";
+import { JobPrompt } from "@/components/Compute";
 import { Toasts } from "@/components/Toasts";
 import { TopBar } from "@/components/TopBar";
 import { WarmTooltipGroup } from "@/components/ui";
@@ -64,6 +65,8 @@ export default function App() {
           </main>
         </div>
         <PairDialog />
+        {/* Another device asks to run a job here: only this, the main window, can answer. */}
+        <JobPrompt />
         <Toasts />
       </WarmTooltipGroup>
     </MotionConfig>

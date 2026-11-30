@@ -124,6 +124,39 @@ pub fn for_low_storage(
     Some((format!("Low storage on {place}"), format!("{:.0} GB free of {:.0} GB.", gb(free), gb(total))))
 }
 
+/// The notification when another device asks to run a job here and this
+/// device's user must answer. It names the device and the job type, never
+/// the file (notification history is kept on disk, unencrypted). Shown only
+/// when the window is not in front: there, the prompt itself asks.
+pub fn for_job_ask(task: &str, preset: &str, cx: &Context<'_>) -> Option<(String, String)> {
+    if !cx.enabled || cx.window_focused {
+        return None;
+    }
+    let from = clean(cx.from);
+    Some((
+        format!("{from} asks to run a job here"),
+        format!("{} ({preset}). Open Tether to allow or deny it.", capital(task)),
+    ))
+}
+
+/// The notification when a job this device asked for has ended.
+pub fn for_job_ended(done: bool, cx: &Context<'_>) -> Option<(String, String)> {
+    if !cx.enabled || cx.window_focused {
+        return None;
+    }
+    let on = clean(cx.from);
+    Some(if done {
+        (format!("A job finished on {on}"), "Its result is on the shelf, on its way to this computer.".into())
+    } else {
+        (format!("A job on {on} did not finish"), "Open Tether to see why.".into())
+    })
+}
+
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 /// A peer-chosen name, safe for a notification: no control or direction
 /// characters, bounded.
 fn clean(name: &str) -> String {
@@ -171,6 +204,18 @@ mod tests {
 
     fn cx(from: &str) -> Context<'_> {
         Context { enabled: true, paused: false, window_focused: false, me: DeviceKey::for_test(1).id(), from }
+    }
+
+    #[test]
+    fn job_notifications_name_the_device_and_job_type_only() {
+        let (title, body) = for_job_ask("archive", "zip", &cx("Work\u{202E}laptop")).unwrap();
+        assert_eq!(title, "Worklaptop asks to run a job here");
+        assert_eq!(body, "Archive (zip). Open Tether to allow or deny it.");
+        let focused = Context { window_focused: true, ..cx("Laptop") };
+        assert!(for_job_ask("archive", "zip", &focused).is_none(), "the prompt in the window asks");
+        assert_eq!(for_job_ended(true, &cx("Desktop")).unwrap().0, "A job finished on Desktop");
+        assert_eq!(for_job_ended(false, &cx("Desktop")).unwrap().0, "A job on Desktop did not finish");
+        assert!(for_job_ended(true, &Context { enabled: false, ..cx("Desktop") }).is_none());
     }
 
     #[test]

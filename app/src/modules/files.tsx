@@ -11,6 +11,7 @@ import { cn } from "@/lib/cn";
 import { fileManager, os } from "@/lib/platform";
 import { Icon, icons, type IconData } from "@/components/Icon";
 import { Button, Card, EmptyState, IconButton, PageHeader, PrimaryAction, SectionLabel } from "@/components/ui";
+import { JobsSection, RunSheet } from "@/components/Compute";
 import type { TetherModule } from "./types";
 
 const spring = { type: "spring", duration: 0.5, bounce: 0.15 } as const;
@@ -29,7 +30,7 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function ItemRow({ item, devices, selected, onOpen }: { item: ShelfItem; devices: Map<string, Device>; selected: boolean; onOpen: () => void }) {
+function ItemRow({ item, devices, selected, onOpen, onRun }: { item: ShelfItem; devices: Map<string, Device>; selected: boolean; onOpen: () => void; onRun?: () => void }) {
   const { backend, progress } = useShelf();
   const { toast, backend: tether } = useTether();
   const [busy, setBusy] = useState(false);
@@ -104,6 +105,7 @@ function ItemRow({ item, devices, selected, onOpen }: { item: ShelfItem; devices
               {state === "failed" || state === "waiting" ? "Try again" : "Get"}
             </Button>
           )}
+          {!inline && onRun && <IconButton icon={icons.cpu} label="Run a job on it (pack, convert) on one of your devices" disabled={busy} onClick={onRun} />}
           <IconButton icon={item.pinned ? icons.pinOff : icons.pin} label={item.pinned ? "Unpin: let it leave in time" : "Pin: keep it until removed"} disabled={busy} onClick={() => run(() => backend.pin(item.id, !item.pinned))} />
           <IconButton icon={icons.trash} label="Take off the shelf on every device" disabled={busy} onClick={() => run(() => backend.remove(item.id))} />
         </div>
@@ -235,6 +237,7 @@ function FilesView() {
   const { devices, toast } = useTether();
   const [browserDrag, setBrowserDrag] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [running, setRunning] = useState<ShelfItem | null>(null);
   const byId = useMemo(() => new Map(devices.map((d) => [d.id, d])), [devices]);
 
   useEffect(() => {
@@ -327,7 +330,7 @@ function FilesView() {
                 <ul className="flex flex-col gap-3">
                   <AnimatePresence initial={false}>
                     {files.map((i) => (
-                      <ItemRow key={i.id} item={i} devices={byId} selected={i.id === previewed?.id} onOpen={() => setSelected(i.id === selected ? null : i.id)} />
+                      <ItemRow key={i.id} item={i} devices={byId} selected={i.id === previewed?.id} onOpen={() => setSelected(i.id === selected ? null : i.id)} onRun={() => setRunning(i)} />
                     ))}
                   </AnimatePresence>
                 </ul>
@@ -349,6 +352,9 @@ function FilesView() {
           <AnimatePresence>{previewed && <PreviewPane key={previewed.id} item={previewed} devices={byId} onClose={() => setSelected(null)} />}</AnimatePresence>
         </div>
       )}
+
+      <JobsSection />
+      <RunSheet item={running} onClose={() => setRunning(null)} />
 
       <AnimatePresence>
         {over && (

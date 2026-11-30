@@ -358,41 +358,24 @@ fn find_job<'a>(jobs: &'a [JobEntry], id: &str) -> Result<&'a JobEntry> {
     }
 }
 
-/// How a preset is written on the command line: `zip`, `tar.zst`, `jpeg`,
-/// `jpeg:1920`. Derived from `Preset::job_args`, so the two cannot drift.
+/// How a preset is written: the core's name (`zip`, `tar.zst`, `jpeg:1920` ...).
 fn preset_text(preset: Preset) -> String {
-    match preset.job_args().as_deref() {
-        Some(["archive", kind]) => (*kind).to_string(),
-        Some(["images", format, "0"]) => (*format).to_string(),
-        Some(["images", format, edge]) => format!("{format}:{edge}"),
-        _ => format!("{preset:?}").to_lowercase(),
-    }
+    preset.name()
 }
 
 fn parse_preset(text: &str) -> Result<Preset> {
-    let text = text.trim().to_ascii_lowercase();
-    Preset::all().into_iter().find(|p| preset_text(*p) == text).ok_or_else(|| {
-        anyhow!("not a job preset: {} (try zip, tar.zst, jpeg, png, webp, jpeg:1920, webp:3840)", safe(&text, false))
+    Preset::from_name(text).ok_or_else(|| {
+        anyhow!("not a job preset: {} (try zip, tar.zst, jpeg, png, webp, jpeg:1920, webp:3840)", safe(text, false))
     })
 }
 
 fn parse_task(text: &str) -> Result<TaskKind> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "archive" => Ok(TaskKind::Archive),
-        "images" | "image" => Ok(TaskKind::Images),
-        "video" => Ok(TaskKind::Video),
-        "transcribe" | "transcription" => Ok(TaskKind::Transcribe),
-        other => bail!("not a job type: {} (archive, images, video, transcribe)", safe(other, false)),
-    }
+    TaskKind::from_name(text)
+        .ok_or_else(|| anyhow!("not a job type: {} (archive, images, video, transcribe)", safe(text, false)))
 }
 
 fn task_text(task: TaskKind) -> &'static str {
-    match task {
-        TaskKind::Archive => "archive",
-        TaskKind::Images => "images",
-        TaskKind::Video => "video",
-        TaskKind::Transcribe => "transcribe",
-    }
+    task.name()
 }
 
 fn outcome_text(outcome: &Outcome) -> String {
@@ -479,7 +462,7 @@ async fn job_cmd<W: Write>(target: &Target, out: &mut W, action: JobCmd) -> Resu
             out.flush()?;
             loop {
                 match events.next().await? {
-                    Event::JobEnded { job: j, outcome } if j == job => {
+                    Event::JobEnded { job: j, outcome, .. } if j == job => {
                         writeln!(out, "{}", outcome_text(&outcome))?;
                         return match outcome {
                             Outcome::Done { .. } => Ok(()),
@@ -761,7 +744,7 @@ async fn watch_cmd<W: Write>(target: &Target, out: &mut W, count: Option<u32>) -
                 size_text(size),
                 id = job_id_text(&job)
             )?,
-            Event::JobEnded { job, outcome } => {
+            Event::JobEnded { job, outcome, .. } => {
                 writeln!(out, "job {} ended: {}", job_id_text(&job), outcome_text(&outcome))?
             }
             Event::Received { from, held, .. } => writeln!(

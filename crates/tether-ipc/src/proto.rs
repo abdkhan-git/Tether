@@ -14,7 +14,7 @@ use tether_core::shelf::ShelfKind;
 use tether_core::{Delta, DeviceId, NoteRef, NoteRevision, Timestamp};
 
 /// Bumped on any change to the messages below; both ends must match.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
 /// Largest request a client may send (a paste that fills a note: 256 KiB of text).
 pub const MAX_REQUEST_BYTES: usize = 320 << 10;
 /// Largest reply or event the daemon sends (one clipboard item can be 1 MiB).
@@ -465,6 +465,10 @@ pub struct DevicePulse {
     pub liveness: Option<Liveness>,
     /// A wake packet can be sent: it has reported an adapter address.
     pub wakeable: bool,
+    /// Compute: the job types it offers, and the jobs it reports running or
+    /// waiting there (display only).
+    pub offers: Vec<TaskKind>,
+    pub jobs: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,7 +571,7 @@ pub enum Event {
     JobAsk { job: JobRef, from: DeviceId, preset: Preset, input_name: String, size: u64 },
     /// A job this device asked for has ended (its result, if any, is on the
     /// shelf and on its way here).
-    JobEnded { job: JobRef, outcome: Outcome },
+    JobEnded { job: JobRef, worker: DeviceId, outcome: Outcome },
     /// This subscriber fell behind and missed events; refresh everything.
     Lagged { missed: u64 },
 }

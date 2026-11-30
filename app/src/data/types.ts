@@ -27,6 +27,9 @@ export interface Device {
   liveness?: "live" | "suspect" | "down" | null;
   /** A wake-up packet can be sent to it. */
   wakeable?: boolean;
+  /** Compute: the job types it offers, and the jobs it reports running or waiting. */
+  offers?: string[];
+  jobs?: number;
 }
 
 export interface Health {

@@ -70,6 +70,10 @@ pub struct PulseView {
     /// "live", "suspect" or "down" for a connected device.
     pub liveness: Option<&'static str>,
     pub wakeable: bool,
+    /// Compute: job types it offers ("archive", "images" ...), and jobs it
+    /// reports running or waiting.
+    pub offers: Vec<&'static str>,
+    pub jobs: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +118,8 @@ impl From<ipc::DevicePulse> for PulseView {
                 Liveness::Down => "down",
             }),
             wakeable: p.wakeable,
+            offers: p.offers.iter().map(|t| t.name()).collect(),
+            jobs: p.jobs,
         }
     }
 }
@@ -285,8 +291,13 @@ pub enum Event {
         editor: String,
         n: u64,
     },
-    /// Jobs (Compute) changed or moved on: fetch them again.
+    /// Jobs (Compute) were asked for, answered or ended: fetch them again.
     JobsChanged,
+    /// How the jobs on `worker` are going (a few times a second at most).
+    JobProgress {
+        worker: String,
+        jobs: Vec<crate::jobs::StatusView>,
+    },
     Lagged,
 }
 
@@ -332,10 +343,11 @@ impl From<ipc::Event> for Event {
             }
             // Compute: the page fetches the jobs again (its screens come in
             // milestone 4, with the permission prompt in the main window only).
-            ipc::Event::JobsChanged
-            | ipc::Event::JobProgress { .. }
-            | ipc::Event::JobAsk { .. }
-            | ipc::Event::JobEnded { .. } => Event::JobsChanged,
+            ipc::Event::JobProgress { worker, jobs } => Event::JobProgress {
+                worker: worker.to_hex(),
+                jobs: jobs.iter().map(crate::jobs::status_view).collect(),
+            },
+            ipc::Event::JobsChanged | ipc::Event::JobAsk { .. } | ipc::Event::JobEnded { .. } => Event::JobsChanged,
             ipc::Event::Lagged { .. } => Event::Lagged,
         }
     }

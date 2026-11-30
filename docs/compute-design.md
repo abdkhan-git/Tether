@@ -67,7 +67,7 @@ A job type is **off** until the worker's user turns it on (Devices, this device'
 
 `tether_core::compute::choose`, a pure function and unit-tested, called with Pulse's data:
 
-- **Candidates:** live members (the phi detector says Live), including this device, that offer the job type and that would run it for this requester (a grant, or "ask"; devices that need asking are ranked after those that don't). Excluded: devices on battery below 50 % and not charging, and devices whose free disk would drop below 2 GB with the input plus the expected output.
+- **Candidates:** live members (the phi detector says Live), including this device, that offer the job type and that would run it for this requester (a grant, or "ask"; devices that need asking are ranked after those that don't). Excluded: devices whose free disk would drop below 2 GB with the input plus the expected output. A device on battery below 50 % and not charging is ranked after the rest and marked ("On a low battery"), not left out: the first version left it out, and in the app check a laptop at 48 % was then never offered, with the sheet saying no device offered the job.
 - **Rank** by estimated finish time: input bytes the device lacks divided by a LAN throughput estimate, plus work divided by `cores × (1 − CPU load)`, plus its queue. Ties go to the lowest `DeviceId`, so the choice is deterministic.
 - **Pulse needs two additions:** `Health.cpus` (core count) and, in each beat, the job types the device offers and its running jobs (at most 8, each with phase and per mille), so the Devices cards show them. Beat decoding keeps its limits. This makes the beat a protocol change.
 
@@ -133,59 +133,6 @@ Two profiles on one machine cover everything up to the P3 target. The target its
 
 Arbitrary commands or scripts (never), code builds (build scripts are arbitrary code), GPU jobs, splitting one job across devices, jobs whose input is not on the shelf (a file on the worker's own disk), and local AI beyond transcription (F6).
 
-## Threat model (moves into SECURITY.md when it ships)
+## Threat model
 
-```
-Feature: run a predefined job (archive, images, video, transcription) on another of your
-  devices, chosen by a scheduler from Pulse data; inputs and outputs are shelf items; signed
-  Grant/JobSubmit/JobCancel/JobEnd operations; progress as datagrams; the tool runs in an OS
-  sandbox (tether-core compute.rs; tether-os sandbox; tether-job; daemon jobs.rs).
-  Design: docs/compute-design.md.
-Capability it needs: tasks.run, per job type and per requester, off by default. Granted only
-  by the device it affects (a Grant is about its author), confirmed there by a person
-  (allow once, always allow, deny); revocable from that device's Devices card.
-What an attacker gains if it is abused: remote code execution on the worker (directly, or
-  through a crafted input that exploits ffmpeg, whisper.cpp or an image decoder); reading
-  the worker's files (ffmpeg's HLS/concat tricks, path or argument injection); network
-  access from the worker; using the worker's CPU, memory or disk until it is unusable;
-  running a job the worker's user never allowed; forging or hiding a job's outcome; a result
-  that is not what the tool produced.
-Who could abuse it: a compromised member (hostile inputs, request floods, forged grants or
-  outcomes); content (a malicious media file put on the shelf by anyone); a dependency (the
-  external tool itself); someone on the network (gets nothing: rule 1).
-Mitigations:
-  - No arbitrary execution: a request names a job type and a preset, both enums; arguments
-    are built on the worker from the preset alone; input and output file names are fixed by
-    Tether; no peer string reaches a command line. The only programs that run are copies in
-    Tether's tools folder, chosen by the worker's user and pinned by hash.
-  - Grants cannot be forged: a Grant applies to the device that signed it; grants from or to
-    a revoked device count for nothing; JobCancel counts only from the submitter and JobEnd
-    only from the worker. Permission is asked on the worker, answered only over its local
-    control channel from the main window; unanswered requests are refused after 10 min.
-  - Sandbox: AppContainer with no capabilities (no network, no user files, no other
-    processes); Job Object (memory, one process, below-normal priority, no UI access,
-    kill on close; created suspended and assigned before it runs); time and disk enforced by
-    the daemon; only the job folder writable. Fail closed if the sandbox cannot be built.
-  - ffmpeg hardening: demuxer forced from sniffed type, protocol whitelist "file", -nostdin;
-    image decoding with pixel and allocation limits.
-  - Inputs only from your devices, as verified shelf chunks; types checked from first bytes;
-    outputs checked for type and size, then put on the shelf, where Drop's rules apply
-    (Mark of the Web on save, never opened by Tether).
-  - Once only: "started" recorded before running; interrupted jobs end as failed, never
-    rerun silently. Retries are new, signed requests from the requester.
-  - Bounded: per-job-type limits on input, output, memory and time; 1 running and 32 waiting
-    per worker, 8 per requester; ttl 24 h; progress 2 datagrams a second; quota and the
-    2 GB free rule before fetching and before running.
-Limits: see "Limits" in docs/compute-design.md.
-Test or invariant proving the main property: simulator compute model (a job starts only
-  under the worker's own grant, at most once across crashes, outcomes from the wrong author
-  ignored, all devices agree with an oracle), with mutation checks; sandbox tests with a
-  hostile helper (no file read outside the job folder, no socket, no child, memory and time
-  limits kill it); end-to-end refusal without a grant and after withdrawal; the crafted HLS
-  file test for video.
-Residual risk the user should know about: while a job runs, its input and output sit
-  unencrypted in the job folder (readable by the user's own processes). Turning on "always
-  allow" means a compromised requester can keep the worker busy within the limits. A tool
-  exploit still sees its own job's input. The macOS and Linux sandboxes are unverified until
-  run on those systems. The output of an external tool is only as trustworthy as that tool.
-```
+In [SECURITY.md](SECURITY.md), "Compute: run a job on another device" (moved there with milestone 4, updated to what was built).

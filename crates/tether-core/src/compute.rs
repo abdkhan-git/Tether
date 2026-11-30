@@ -53,6 +53,21 @@ pub enum TaskKind {
 impl TaskKind {
     pub const ALL: [TaskKind; 4] = [TaskKind::Archive, TaskKind::Images, TaskKind::Video, TaskKind::Transcribe];
 
+    /// How the CLI and the app write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            TaskKind::Archive => "archive",
+            TaskKind::Images => "images",
+            TaskKind::Video => "video",
+            TaskKind::Transcribe => "transcribe",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<TaskKind> {
+        let name = name.trim().to_ascii_lowercase();
+        TaskKind::ALL.into_iter().find(|t| t.name() == name)
+    }
+
     /// Rough cost, in milliseconds of one core's work per MiB of input, used
     /// only to rank devices (never as a limit).
     fn ms_per_mib(self) -> u64 {
@@ -155,6 +170,33 @@ impl Preset {
             }
             _ => None,
         }
+    }
+
+    /// How the CLI and the app write the preset: `zip`, `tar.zst`, `jpeg`,
+    /// `jpeg:1920`, `mp4:1080p`, `srt` ... One name per preset; Tether's own
+    /// jobs' names come from their arguments, so the two cannot drift.
+    pub fn name(self) -> String {
+        match self.job_args().as_deref() {
+            Some(["archive", kind]) => (*kind).to_string(),
+            Some(["images", format, "0"]) => (*format).to_string(),
+            Some(["images", format, edge]) => format!("{format}:{edge}"),
+            _ => match self {
+                Preset::VideoH264_1080p => "mp4:1080p",
+                Preset::VideoH264_720p => "mp4:720p",
+                Preset::VideoH265 => "h265",
+                Preset::VideoAudioM4a => "m4a",
+                Preset::TranscribeText => "text",
+                Preset::TranscribeSrt => "srt",
+                _ => "vtt",
+            }
+            .to_string(),
+        }
+    }
+
+    /// The preset called `name` (any case), if there is one.
+    pub fn from_name(name: &str) -> Option<Preset> {
+        let name = name.trim().to_ascii_lowercase();
+        Preset::all().into_iter().find(|p| p.name() == name)
     }
 
     /// The preset whose [`Preset::job_args`] are exactly `args`.
@@ -346,29 +388,37 @@ pub struct Choice {
     pub device: DeviceId,
     pub permission: Permission,
     pub estimate_ms: u64,
+    /// On battery below [`MIN_BATTERY_PERCENT`] and not charging: ranked last, and the
+    /// app says so. Not left out: the user may still want it there.
+    pub low_battery: bool,
 }
 
 /// LAN throughput assumed when estimating how long fetching the input takes.
 const LAN_BYTES_PER_S: u64 = 50 << 20;
 
 /// Rank the devices that could run a job, best first. A device is left out
-/// if it is not live, does not offer the job type, is on a low battery that
-/// is not charging, or would be left with less than [`MIN_FREE_BYTES`] free.
-/// Devices that would run it without asking come before those that would ask;
-/// then the earliest estimated finish; ties go to the lowest device id, so
+/// if it is not live, does not offer the job type, or would be left with less
+/// than [`MIN_FREE_BYTES`] free. Devices that would run it without asking come
+/// before those that would ask; a device on a low battery that is not
+/// charging comes after the rest (it was left out at first, and then a laptop
+/// at 48 % was never offered at all); then the earliest estimated finish; ties go to the lowest device id, so
 /// every device makes the same choice from the same data.
 pub fn choose(need: &Need, candidates: &[Candidate]) -> Vec<Choice> {
     let mut out: Vec<Choice> = candidates
         .iter()
         .filter(|c| c.live && c.offers && c.cpus > 0)
-        .filter(|c| c.battery.map_or(true, |(percent, charging)| charging || percent >= MIN_BATTERY_PERCENT))
         .filter(|c| {
             let needs = c.lacks_bytes.saturating_add(need.output_bytes).saturating_add(MIN_FREE_BYTES);
             c.disk_free >= needs
         })
-        .map(|c| Choice { device: c.device, permission: c.permission, estimate_ms: estimate_ms(need, c) })
+        .map(|c| Choice {
+            device: c.device,
+            permission: c.permission,
+            estimate_ms: estimate_ms(need, c),
+            low_battery: c.battery.is_some_and(|(percent, charging)| !charging && percent < MIN_BATTERY_PERCENT),
+        })
         .collect();
-    out.sort_by_key(|c| (c.permission == Permission::Ask, c.estimate_ms, c.device));
+    out.sort_by_key(|c| (c.permission == Permission::Ask, c.low_battery, c.estimate_ms, c.device));
     out
 }
 
@@ -441,25 +491,38 @@ mod tests {
                 assert_eq!(Preset::from_job_args(&args), Some(preset));
             }
         }
+        // Every preset and job type has one name, which reads back as itself.
+        let mut names = std::collections::BTreeSet::new();
+        for preset in Preset::all() {
+            assert!(names.insert(preset.name()), "two presets are called {}", preset.name());
+            assert_eq!(Preset::from_name(&preset.name()), Some(preset));
+        }
+        assert_eq!(Preset::from_name(" ZIP "), Some(Preset::ArchiveZip));
+        assert_eq!(Preset::from_name("rm -rf"), None);
+        for task in TaskKind::ALL {
+            assert_eq!(TaskKind::from_name(task.name()), Some(task));
+        }
+        assert_eq!(TaskKind::from_name("shell"), None);
         assert_eq!(Preset::from_job_args(&["archive", "zip", "extra"]), None);
         assert_eq!(Preset::from_job_args(&["archive", "../zip"]), None);
         assert_eq!(Preset::from_job_args(&[]), None);
     }
 
     #[test]
-    fn a_device_that_cannot_run_the_job_is_never_chosen() {
-        let ok = candidate(1);
+    fn a_device_that_cannot_run_the_job_is_never_chosen_and_a_low_battery_comes_last() {
+        let ok = Candidate { cpus: 1, ..candidate(1) }; // slower than the low-battery one
         let down = Candidate { live: false, ..candidate(2) };
         let not_offered = Candidate { offers: false, ..candidate(3) };
         let low_battery = Candidate { battery: Some((30, false)), ..candidate(4) };
         let full = Candidate { disk_free: (2 << 30) + (1 << 30) - 1, ..candidate(5) };
         let chosen = choose(&VIDEO, &[down, not_offered, low_battery, full, ok]);
-        assert_eq!(chosen.iter().map(|c| c.device).collect::<Vec<_>>(), vec![ok.device]);
+        assert_eq!(chosen.iter().map(|c| c.device).collect::<Vec<_>>(), vec![ok.device, low_battery.device]);
+        assert_eq!(chosen.iter().map(|c| c.low_battery).collect::<Vec<_>>(), vec![false, true]);
 
-        // A low battery that is charging, or a full one, is fine.
+        // A low battery that is charging, or a full one, is not low.
         let charging = Candidate { battery: Some((30, true)), ..candidate(4) };
         let full_battery = Candidate { battery: Some((90, false)), ..candidate(6) };
-        assert_eq!(choose(&VIDEO, &[charging, full_battery]).len(), 2);
+        assert!(choose(&VIDEO, &[charging, full_battery]).iter().all(|c| !c.low_battery));
     }
 
     #[test]

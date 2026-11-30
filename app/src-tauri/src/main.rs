@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod guard;
+mod jobs;
 mod link;
 mod login;
 mod notes;
@@ -275,6 +276,10 @@ enum Notice {
     Send { from: tether_core::DeviceId, held: bool },
     /// A device is running out of disk space.
     LowStorage { device: tether_core::DeviceId, free: u64, total: u64 },
+    /// A device asks to run a job here.
+    JobAsk { from: tether_core::DeviceId, task: &'static str, preset: String },
+    /// A job this device asked for ended, on `worker`.
+    JobEnded { worker: tether_core::DeviceId, done: bool },
 }
 
 /// Show a notification for `notice` if `notify` says so.
@@ -292,6 +297,8 @@ fn notify_event(app: &AppHandle, notice: Notice) {
             Notice::Copy(item) => item.author,
             Notice::Send { from, .. } => *from,
             Notice::LowStorage { device, .. } => *device,
+            Notice::JobAsk { from, .. } => *from,
+            Notice::JobEnded { worker, .. } => *worker,
         };
         let from = match link.call(Request::Devices, true).await {
             Ok(Reply::Devices(list)) => list.into_iter().find(|d| d.id == sender).map(|d| d.name),
@@ -306,6 +313,8 @@ fn notify_event(app: &AppHandle, notice: Notice) {
             Notice::Copy(item) => notify::for_copy(item, &cx),
             Notice::Send { from, held } => notify::for_send(*from, *held, &cx),
             Notice::LowStorage { device, free, total } => notify::for_low_storage(*device, *free, *total, &cx),
+            Notice::JobAsk { task, preset, .. } => notify::for_job_ask(task, preset, &cx),
+            Notice::JobEnded { done, .. } => notify::for_job_ended(*done, &cx),
         };
         let Some((title, body)) = shown else { return };
         if !settings.throttle.lock().map(|mut t| t.allow(std::time::Instant::now())).unwrap_or(false) {
@@ -636,6 +645,15 @@ fn main() {
             shelf::shelf_preview,
             shelf::shelf_drag,
             shelf::shelf_drag_prepare,
+            jobs::jobs,
+            jobs::job_choices,
+            jobs::job_submit,
+            jobs::job_cancel,
+            jobs::job_answer,
+            jobs::tasks,
+            jobs::task_offer,
+            jobs::grants,
+            jobs::grant_set,
             copy_here,
             palette_shortcut,
             scratchpad_shortcut,
@@ -683,6 +701,14 @@ fn main() {
                     }
                     if let tether_ipc::Event::Clipboard(item) = &event {
                         notify_event(&events_to, Notice::Copy(item.clone()));
+                    }
+                    if let tether_ipc::Event::JobAsk { from, preset, .. } = &event {
+                        let (task, preset) = (preset.task().name(), preset.name());
+                        notify_event(&events_to, Notice::JobAsk { from: *from, task, preset });
+                    }
+                    if let tether_ipc::Event::JobEnded { worker, outcome, .. } = &event {
+                        let done = matches!(outcome, tether_core::compute::Outcome::Done { .. });
+                        notify_event(&events_to, Notice::JobEnded { worker: *worker, done });
                     }
                     let for_scratchpad = notes::for_scratchpad(&event);
                     let for_shelf = shelf::for_shelf_window(&event);

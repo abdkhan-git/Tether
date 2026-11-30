@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-job-choices"
+description = "Enables the job_choices command without any pre-configured scope."
+commands.allow = ["job_choices"]
+
+[[permission]]
+identifier = "deny-job-choices"
+description = "Denies the job_choices command without any pre-configured scope."
+commands.deny = ["job_choices"]

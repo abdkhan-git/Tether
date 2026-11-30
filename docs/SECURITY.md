@@ -756,6 +756,74 @@ Residual risk the user should know about: a member can put malware on the shelf;
   name and size.
 ```
 
+### Compute: run a job on another device (P3, F8; milestones 1 to 4)
+
+```
+Feature: run a predefined job (archive, images; video and transcription later) on
+  another of your devices, chosen by a picker from Pulse data; inputs and outputs are
+  shelf items. Signed Grant/JobSubmit/JobCancel/JobEnd operations (tether-core compute.rs,
+  log.rs); the daemon's worker (jobs.rs) runs `tetherd job <preset>` in the OS sandbox
+  (tether-os sandbox); progress as datagrams; the app's Run sheet, Jobs list, Devices
+  card section and permission prompt (app/src/components/Compute.tsx, src-tauri jobs.rs).
+  Design: docs/compute-design.md.
+Capability it needs: tasks.run, per job type and per requester, off by default. A job type
+  must first be offered on the worker (its user, locally). Each request is then allowed
+  by the worker's user (allow once, always allow, deny) unless an "always allow" grant
+  exists. A Grant is always about the device that signed it, so no other device can
+  grant anything on it. Revocable from the worker's Devices card or `tether tasks revoke`.
+What an attacker gains if it is abused: remote code execution on the worker (directly,
+  or through a crafted input exploiting a decoder or tool); reading the worker's files;
+  network access from the worker; using its CPU, memory or disk; running a job its user
+  never allowed; forging or hiding an outcome; a result that is not what the tool made.
+Who could abuse it: a compromised member (hostile inputs, request floods, forged grants or
+  outcomes); content (a crafted image or archive on the shelf); a dependency (an image
+  decoder, later ffmpeg); someone on the network (gets nothing: rule 1).
+Mitigations:
+  - No arbitrary execution: a request names a preset (an enum); the worker builds the
+    arguments from it alone (`Preset::job_args`), and `tetherd job` accepts only an
+    argument list that is exactly one preset's. Input and output names are fixed. The
+    program run is a copy of `tetherd` in the profile's tools folder.
+  - Grants cannot be forged (a Grant applies to its signer); grants from or to a revoked
+    device count for nothing; JobCancel counts only from the requester, JobEnd only from
+    the worker, a Done only if it names the worker's own shelf item (simulator oracle).
+  - Only this device's user answers: `JobAnswer`, `TaskOffer` and `GrantSet` reach the
+    daemon only over its local control channel; in the app, the nine job commands are
+    granted to the main window only (palette, scratchpad and floating shelf are refused
+    by Tauri's ACL, checked in the release app); unanswered requests are refused after
+    10 minutes. Every id, preset and job type from the page is checked in Rust.
+  - Sandbox (Windows): AppContainer with no capabilities (no network, not even loopback;
+    no user files; no other processes), Job Object (memory, one process, below-normal
+    priority, no UI access, kill on close; created suspended and assigned before it
+    runs), time and disk enforced by the daemon, only the job folder writable, minimal
+    environment. Fail closed: no sandbox, nothing can be offered (macOS, Linux today).
+  - Inputs only from your devices, as verified shelf chunks; image types from first bytes,
+    100 Mpx and 1 GiB decode limits; links never followed; results checked to be one file
+    or folder and put on the shelf, where Drop's rules apply.
+  - Once only: "started" is sealed in the store before a job runs; one found started but
+    not running after a restart ends as interrupted; retries are new signed requests.
+  - The job folder holds the input unencrypted while it runs; it is removed before the
+    JobEnd is signed, and the whole jobs folder is emptied at every start.
+  - Notifications name the device and the job type, never the file (notification history
+    is stored on disk unencrypted).
+  - Bounded: per-type input, memory, time and disk limits; 1 running, 32 waiting, 8 per
+    requester; ttl 24 h, 5 min clock-skew allowance; progress datagrams within Pulse's 4/s.
+Limits: see "Limits" in docs/compute-design.md.
+Test or invariant proving the main property: simulator compute model (a start only under
+  the worker's own grant or an answer, at most once across crashes, outcomes from the
+  wrong author ignored, all devices agree with an oracle; 7 mutations caught); hostile
+  sandbox tests with controls (tether-os/tests/sandbox.rs; removing the AppContainer or
+  the process limit fails them); daemon planner tests (interrupted, started once);
+  jobs_e2e (not offered, denied, asked again after a grant is withdrawn, A cannot answer
+  B's prompt, cancel in under a second with the folder gone); the release app check
+  (38 checks: commands refused from the other windows, bad arguments refused, the prompt
+  answered by clicking).
+Residual risk the user should know about: while a job runs its input and output sit
+  unencrypted in the job folder; "always allow" lets a compromised requester keep the
+  worker busy within the limits; a decoder exploit still sees its own job's input; the
+  first job after an install or update waits about 2 s while Windows checks the new
+  tool copy; macOS and Linux cannot run jobs until their sandboxes are built.
+```
+
 ## Threat model template (one per feature)
 
 ```

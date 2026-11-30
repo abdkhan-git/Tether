@@ -50,6 +50,15 @@
     "allow-shelf-pick",
     "allow-shelf-preview",
     "allow-shelf-drag",
-    "allow-shelf-drag-prepare"
+    "allow-shelf-drag-prepare",
+    "allow-jobs",
+    "allow-job-choices",
+    "allow-job-submit",
+    "allow-job-cancel",
+    "allow-job-answer",
+    "allow-tasks",
+    "allow-task-offer",
+    "allow-grants",
+    "allow-grant-set"
   ]
 }

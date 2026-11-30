@@ -486,7 +486,7 @@ impl Ctx {
             if info.job.device == me {
                 if let JobState::Ended(outcome) = info.state {
                     if s.jobs.seen_ended.insert(info.job) {
-                        plan.events.push(Event::JobEnded { job: info.job, outcome });
+                        plan.events.push(Event::JobEnded { job: info.job, worker: info.worker, outcome });
                         match outcome {
                             Outcome::Done { output } => plan.fetch.push(output),
                             Outcome::Failed(code) if code.retryable() => {
@@ -677,6 +677,11 @@ pub(crate) fn offered(s: &State) -> Vec<TaskKind> {
     } else {
         Vec::new()
     }
+}
+
+/// Jobs running, queued or being asked about here.
+pub(crate) fn local_count(s: &State) -> u32 {
+    (s.jobs.running.len() + s.jobs.queue.len() + s.jobs.asking.len()) as u32
 }
 
 /// This device's jobs, as it reports them: running first, then waiting.

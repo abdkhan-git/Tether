@@ -293,6 +293,8 @@ impl Ctx {
                 heard_ms_ago: Some(0),
                 liveness: None,
                 wakeable: false,
+                offers: crate::jobs::offered(s),
+                jobs: crate::jobs::local_count(s),
             });
         }
         let peer = s.pulse.peers.get(&device);
@@ -309,6 +311,8 @@ impl Ctx {
             heard_ms_ago,
             liveness: peer.filter(|_| connected).and_then(|p| p.detector.liveness(s.pulse.ms(now))),
             wakeable: known.is_some_and(|k| !k.macs.is_empty()),
+            offers: peer.map(|p| p.offers.clone()).unwrap_or_default(),
+            jobs: peer.map_or(0, |p| p.jobs.len() as u32),
         })
     }
 

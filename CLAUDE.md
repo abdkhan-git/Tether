@@ -4,7 +4,7 @@ Peer-to-peer, end-to-end encrypted sync for clipboard, files and workspaces acro
 
 ## Continuing work
 
-When the owner says "let's continue" (or starts a new session without a specific task), read [docs/HANDOFF.md](docs/HANDOFF.md) first; its "Current state" says where to start (as of 2026-11-30: **F8 Compute, milestone 4 (the app)**; the design, the core, the Windows sandbox and the daemon worker are done, see [docs/compute-design.md](docs/compute-design.md); Drop is done on one machine). It holds the current state, the next unchecked step, open decisions and the working agreements. Check it against the code (`git log`, the files it names) before acting. At the end of every task or session, update HANDOFF.md: tick finished steps, rewrite "Current state" and "Next up", add a session-log line. The owner runs git: give commands, never commit, no Claude attribution.
+When the owner says "let's continue" (or starts a new session without a specific task), read [docs/HANDOFF.md](docs/HANDOFF.md) first; its "Current state" says where to start (as of 2026-11-30: **F8 Compute, milestone 5 (video, then transcription)**; archive and image jobs work end to end in the app on one machine, see [docs/compute-design.md](docs/compute-design.md); Drop is done on one machine). It holds the current state, the next unchecked step, open decisions and the working agreements. Check it against the code (`git log`, the files it names) before acting. At the end of every task or session, update HANDOFF.md: tick finished steps, rewrite "Current state" and "Next up", add a session-log line. The owner runs git: give commands, never commit, no Claude attribution.
 
 ## Work that needs a second device
 

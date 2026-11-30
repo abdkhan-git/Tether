@@ -61,6 +61,7 @@ import {
   ViewIcon,
   RestoreBinIcon,
   StickyNote01Icon,
+  CpuIcon,
 } from "@hugeicons/core-free-icons";
 import type { Connection, Platform } from "@/data/types";
 
@@ -123,6 +124,7 @@ export const icons = {
   view: ViewIcon,
   restore: RestoreBinIcon,
   sticky: StickyNote01Icon,
+  cpu: CpuIcon,
 } as const;
 
 export const platformGlyph: Record<Platform, typeof ComputerIcon> = {
