@@ -62,7 +62,7 @@ Each feature is something the user does in the Tether window or tray, not only s
 | Notes | Write notes that merge live across devices, offline included; Markdown and checklists; notebooks, pins, trash; history and restore; who wrote what; floating scratchpad (Alt+Shift+N) | F11 | Done (single machine; the two-machine check waits for the laptop) |
 | Devices (Pulse) | Each device's health on its Devices card (CPU, memory, storage, battery, uptime, OS); "not responding" within seconds; wake a sleeping one; low-storage notices; CPU on the Overview. Diagnostics folded in as "Sync details". Not a tab of its own | F10 | Done (single machine; jobs and transfers join it with Compute and Drop) |
 | Shelf | Drag anything onto the shelf; drag it out on another computer. Lives in Files (today's Transfers) plus a floating shelf | F4 | Done on one machine (Files page, preview without saving, floating shelf on Alt+Shift+D, drag out); the two-machine resume test waits for the laptop |
-| Compute | Run a supported job on the best device; watch it; cancel | F8 | Planned (P3) |
+| Files + Devices (Compute) | From a shelf item, "Run on…": convert a video, convert or resize images, transcribe, pack a folder into an archive, on the best device; watch progress, cancel; the result comes back on the shelf. Devices cards show the job types each offers, its running jobs and who may run them without asking. Not a tab of its own | F8 | Designed 2026-11-30 ([compute-design.md](compute-design.md)); building |
 | Desk | One keyboard and mouse across both screens | F2 | Planned (P4, needs both machines side by side) |
 | Network | Share `localhost:3000` with your other devices | F3 | Planned (P4) |
 | Drive | Open shared folders from another computer on demand | F12 | Planned (P4) |
