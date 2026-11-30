@@ -1,0 +1,19 @@
+[package]
+name = "tether-job"
+description = "Tether's own Compute jobs (archive, images), run inside the job sandbox"
+version.workspace = true
+edition.workspace = true
+# zip 9 (the first without the 2026 extraction advisories) needs 1.89.
+rust-version = "1.89"
+license.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+tar = "0.4.46"
+tether-core.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
+zstd = { version = "0.14.5", default-features = false }
+
+[dev-dependencies]
+# The end-to-end test runs the real binary inside the real sandbox.
+tether-os.workspace = true

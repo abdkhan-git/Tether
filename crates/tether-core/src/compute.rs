@@ -111,6 +111,58 @@ impl Preset {
     }
 }
 
+impl Preset {
+    /// Every preset there is.
+    pub fn all() -> Vec<Preset> {
+        let mut all = vec![Preset::ArchiveZip, Preset::ArchiveTarZst];
+        for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
+            for edge in [Edge::Px1920, Edge::Px3840, Edge::Unchanged] {
+                all.push(Preset::Image { format, edge });
+            }
+        }
+        all.extend([
+            Preset::VideoH264_1080p,
+            Preset::VideoH264_720p,
+            Preset::VideoH265,
+            Preset::VideoAudioM4a,
+            Preset::TranscribeText,
+            Preset::TranscribeSrt,
+            Preset::TranscribeVtt,
+        ]);
+        all
+    }
+
+    /// The arguments Tether's own job program (`tether-job`) takes for this
+    /// preset, or `None` for one an external tool runs. The daemon builds the
+    /// command from this, and `tether-job` accepts only an argument list that
+    /// is exactly one of these, so the two cannot drift apart.
+    pub fn job_args(self) -> Option<Vec<&'static str>> {
+        let edge = |e: Edge| match e {
+            Edge::Px1920 => "1920",
+            Edge::Px3840 => "3840",
+            Edge::Unchanged => "0",
+        };
+        match self {
+            Preset::ArchiveZip => Some(vec!["archive", "zip"]),
+            Preset::ArchiveTarZst => Some(vec!["archive", "tar.zst"]),
+            Preset::Image { format, edge: e } => {
+                let f = match format {
+                    ImageFormat::Jpeg => "jpeg",
+                    ImageFormat::Png => "png",
+                    ImageFormat::WebP => "webp",
+                };
+                Some(vec!["images", f, edge(e)])
+            }
+            _ => None,
+        }
+    }
+
+    /// The preset whose [`Preset::job_args`] are exactly `args`.
+    pub fn from_job_args(args: &[&str]) -> Option<Preset> {
+        Preset::all().into_iter().find(|p| p.job_args().as_deref() == Some(args))
+    }
+}
+
 /// A power one device gives another over itself (SECURITY.md, "Capabilities").
 /// `ports.connect` and `input.control` join this with F3 and F2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -349,6 +401,23 @@ mod tests {
         for task in TaskKind::ALL {
             assert!(presets.iter().any(|p| p.task() == task), "{task:?} has no preset");
         }
+        assert!(presets.iter().all(|p| Preset::all().contains(p)));
+    }
+
+    #[test]
+    fn tethers_own_jobs_have_arguments_that_name_exactly_one_preset() {
+        let mut seen = std::collections::BTreeSet::new();
+        for preset in Preset::all() {
+            let own = matches!(preset.task(), TaskKind::Archive | TaskKind::Images);
+            assert_eq!(preset.job_args().is_some(), own, "{preset:?}");
+            if let Some(args) = preset.job_args() {
+                assert!(seen.insert(args.clone()), "two presets share {args:?}");
+                assert_eq!(Preset::from_job_args(&args), Some(preset));
+            }
+        }
+        assert_eq!(Preset::from_job_args(&["archive", "zip", "extra"]), None);
+        assert_eq!(Preset::from_job_args(&["archive", "../zip"]), None);
+        assert_eq!(Preset::from_job_args(&[]), None);
     }
 
     #[test]

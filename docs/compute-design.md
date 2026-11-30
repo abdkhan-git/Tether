@@ -81,7 +81,14 @@ The tool must be contained even when it is fully compromised by its input. A cra
 - **Time:** a watchdog in the daemon kills the job at its limit. **Disk:** the container can write only in the job folder; the daemon checks its size every second and kills the job past its limit. Before starting, it checks that the 2 GB free rule would still hold.
 - For ffmpeg in addition: the demuxer is forced from the type sniffed from the first bytes (`-f mov` or `-f matroska`), which stops ffmpeg probing the input as a playlist; `-protocol_whitelist file`; `-nostdin`; output to a fixed name.
 
-**macOS and Linux** (compiled in CI and unverified until run on a real machine, as for the clipboard): macOS uses a `sandbox_init` profile (deny network; read the tool and the job folder; write the job folder) plus `setrlimit`. Linux uses Landlock (files), seccomp (no sockets, no `fork` beyond the tool), `setrlimit`, and a cgroup when one is delegated. **Fail closed:** if the platform's sandbox cannot be set up, the job type cannot be turned on.
+**Built (milestone 2, `tether_os::sandbox`), and what building it taught:**
+- The program has no console (`DETACHED_PROCESS`), so Windows cannot add a console host to the job and trip the one-process limit. Output still flows through the two pipes.
+- Its environment is `SystemRoot`, `TEMP`/`TMP` (the job folder), `LOCALAPPDATA` and the caller's extras. Without `LOCALAPPDATA`, `CreateProcess` fails with `ERROR_ENVVAR_NOT_FOUND`, because Windows needs it to place the AppContainer's own folder. It reveals the user's profile path, not access to it.
+- Profiles are created one at a time. Two threads creating the same profile at once made Windows answer `ERROR_BAD_ENVIRONMENT`, or "already exists" before the profile's folder was there, and the process then failed with "file not found".
+- A job's memory and child-process events arrive on an I/O completion port, so a killed job says why: time, memory, disk, a child process, or a cancel.
+- Tested with a hostile program: the test executable itself, copied into a tools folder like a real tool. It tries to read, list and write the user's files, reach loopback, start `cmd.exe`, read the parent's environment, and exceed memory, time and disk. Each attempt must end in a refusal the program itself reports, and the same attempt outside the sandbox must succeed, so a refusal can't come from a broken probe. Taking the AppContainer away fails the file and network tests; taking the one-process limit away fails the child test.
+
+**macOS and Linux** (not built yet: `sandbox::run` refuses and `sandbox::supported()` is false, so no job type can be turned on there. Planned: compiled in CI and unverified until run on a real machine, as for the clipboard): macOS uses a `sandbox_init` profile (deny network; read the tool and the job folder; write the job folder) plus `setrlimit`. Linux uses Landlock (files), seccomp (no sockets, no `fork` beyond the tool), `setrlimit`, and a cgroup when one is delegated. **Fail closed:** if the platform's sandbox cannot be set up, the job type cannot be turned on.
 
 ## Limits (defaults; the worker can lower them)
 

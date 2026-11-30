@@ -8,7 +8,15 @@ all-features = false
 # Fail on any crate with a security advisory in the RustSec database.
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+    # curve25519-dalek AVX-512 backend miscomputes (via spake2 0.4, which pins
+    # ^4, and ed25519-dalek's 5.0). Affected only when built with nightly and
+    # run on an AVX-512 IFMA CPU (4.x), or built with the avx512 backend cfg or
+    # target features / target-cpu=native (5.0). Tether builds with stable and
+    # none of those flags, so the backend is never compiled in. Re-check when
+    # spake2 moves to a patched dalek, and never add target-cpu=native.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend not built: stable toolchain, no avx512 cfg or target features (see comment)" },
+]
 
 [licenses]
 version = 2
