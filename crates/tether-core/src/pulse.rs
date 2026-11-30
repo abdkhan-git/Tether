@@ -18,6 +18,10 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
+use crate::compute::{JobStatus, TaskKind, MAX_JOB_STATUSES};
+
+/// Most logical processors a device may report.
+pub const MAX_CPUS: u16 = 4096;
 /// A beat every this many milliseconds.
 pub const BEAT_MS: u64 = 2_000;
 /// How long a peer's "someone is watching" lasts without another beat saying so.
@@ -39,6 +43,8 @@ const MAX_VERSION_BYTES: usize = 16;
 pub struct Health {
     /// CPU in use across all cores, in tenths of a percent (0 to 1000).
     pub cpu_permille: u16,
+    /// Logical processors (what Compute spreads work over).
+    pub cpus: u16,
     pub mem_used: u64,
     pub mem_total: u64,
     /// The disk that holds the user's files.
@@ -63,6 +69,7 @@ pub struct Battery {
 impl Health {
     pub fn within_limits(&self) -> bool {
         self.cpu_permille <= 1000
+            && self.cpus <= MAX_CPUS
             && self.mem_used <= self.mem_total
             && self.disk_free <= self.disk_total
             && self.battery.map_or(true, |b| b.percent <= 100)
@@ -83,6 +90,48 @@ pub struct Beat {
     /// Someone on the sender is looking at its devices: send health often.
     pub watching: bool,
     pub health: Health,
+    /// The Compute job types it offers (each at most once). Display and
+    /// scheduling only: a job still needs the worker's own permission.
+    pub offers: Vec<TaskKind>,
+}
+
+/// What travels as a QUIC datagram between connected devices: a beat, or how
+/// the sender's jobs are going (Compute). Only beats feed the failure
+/// detector, so progress, which comes whenever it changes, never skews it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Datagram {
+    Beat(Beat),
+    /// Jobs running or waiting on the sender, at most [`MAX_JOB_STATUSES`].
+    Jobs(Vec<JobStatus>),
+}
+
+impl Datagram {
+    pub fn encode(&self) -> Vec<u8> {
+        postcard::to_stdvec(self).expect("datagrams always serialise")
+    }
+
+    /// Strict: bounded, exact, and within limits.
+    pub fn decode(bytes: &[u8]) -> Result<Self, BeatError> {
+        if bytes.len() > MAX_BEAT_BYTES {
+            return Err(BeatError::TooLarge);
+        }
+        let d: Datagram = match postcard::take_from_bytes(bytes) {
+            Ok((d, [])) => d,
+            _ => return Err(BeatError::Malformed),
+        };
+        let ok = match &d {
+            Datagram::Beat(b) => {
+                let unique = b.offers.iter().collect::<std::collections::BTreeSet<_>>().len() == b.offers.len();
+                b.health.within_limits() && b.offers.len() <= TaskKind::ALL.len() && unique
+            }
+            Datagram::Jobs(jobs) => jobs.len() <= MAX_JOB_STATUSES && jobs.iter().all(|j| j.permille <= 1000),
+        };
+        if ok {
+            Ok(d)
+        } else {
+            Err(BeatError::OutOfLimits)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,22 +143,15 @@ pub enum BeatError {
 
 impl Beat {
     pub fn encode(&self) -> Vec<u8> {
-        postcard::to_stdvec(self).expect("beats always serialise")
+        Datagram::Beat(self.clone()).encode()
     }
 
-    /// Strict: bounded, exact, and within limits.
+    /// A datagram that must be a beat (see [`Datagram::decode`]).
     pub fn decode(bytes: &[u8]) -> Result<Self, BeatError> {
-        if bytes.len() > MAX_BEAT_BYTES {
-            return Err(BeatError::TooLarge);
+        match Datagram::decode(bytes)? {
+            Datagram::Beat(beat) => Ok(beat),
+            Datagram::Jobs(_) => Err(BeatError::Malformed),
         }
-        let beat: Beat = match postcard::take_from_bytes(bytes) {
-            Ok((beat, [])) => beat,
-            _ => return Err(BeatError::Malformed),
-        };
-        if !beat.health.within_limits() {
-            return Err(BeatError::OutOfLimits);
-        }
-        Ok(beat)
     }
 }
 
@@ -287,6 +329,7 @@ mod tests {
             watching: true,
             health: Health {
                 cpu_permille: 125,
+                cpus: 16,
                 mem_used: 8 << 30,
                 mem_total: 16 << 30,
                 disk_free: 100 << 30,
@@ -297,6 +340,7 @@ mod tests {
                 version: "0.1.0".into(),
                 macs: vec![[0x00, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E]],
             },
+            offers: vec![TaskKind::Archive, TaskKind::Video],
         };
         let bytes = beat.encode();
         assert!(bytes.len() < 200, "a beat is small: {}", bytes.len());
@@ -311,10 +355,29 @@ mod tests {
             Health { battery: Some(Battery { percent: 101, charging: true }), ..beat.health.clone() },
             Health { macs: vec![[0; 6]; MAX_MACS + 1], ..beat.health.clone() },
             Health { os: "x".repeat(MAX_OS_BYTES + 1), ..beat.health.clone() },
+            Health { cpus: MAX_CPUS + 1, ..beat.health.clone() },
         ] {
-            let b = Beat { watching: false, health: bad }.encode();
+            let b = Beat { watching: false, health: bad, offers: vec![] }.encode();
             assert_eq!(Beat::decode(&b), Err(BeatError::OutOfLimits));
         }
+        let twice = Beat { offers: vec![TaskKind::Video, TaskKind::Video], ..beat.clone() }.encode();
+        assert_eq!(Beat::decode(&twice), Err(BeatError::OutOfLimits));
+
+        // Job progress is its own kind of datagram, never mistaken for a beat.
+        use crate::compute::{JobRef, JobStatus, Phase};
+        let status = |permille| JobStatus {
+            job: JobRef { device: crate::DeviceKey::for_test(1).id(), seq: 7 },
+            phase: Phase::Running,
+            permille,
+        };
+        let jobs = Datagram::Jobs(vec![status(500); MAX_JOB_STATUSES]);
+        let encoded = jobs.encode();
+        assert!(encoded.len() <= MAX_BEAT_BYTES, "{}", encoded.len());
+        assert_eq!(Datagram::decode(&encoded).unwrap(), jobs);
+        assert_eq!(Beat::decode(&encoded), Err(BeatError::Malformed));
+        let too_many = Datagram::Jobs(vec![status(1); MAX_JOB_STATUSES + 1]).encode();
+        assert_eq!(Datagram::decode(&too_many), Err(BeatError::OutOfLimits));
+        assert_eq!(Datagram::decode(&Datagram::Jobs(vec![status(1001)]).encode()), Err(BeatError::OutOfLimits));
         let packet = magic_packet([1, 2, 3, 4, 5, 6]);
         assert_eq!(&packet[..6], &[0xFF; 6]);
         assert_eq!(&packet[96..], &[1, 2, 3, 4, 5, 6]);

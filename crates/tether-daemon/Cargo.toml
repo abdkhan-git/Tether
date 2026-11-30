@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 tether-core.workspace = true
+# Compute: `tetherd job ...` runs Tether's own jobs inside the sandbox.
+tether-job.workspace = true
 anyhow.workspace = true
 arboard.workspace = true
 clap.workspace = true
@@ -48,5 +50,7 @@ fastcdc = "5"
 hex = "0.4"
 
 [dev-dependencies]
+# jobs_e2e reads back the archives a job made.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tether-cli.workspace = true
 tether-ipc.workspace = true

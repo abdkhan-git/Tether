@@ -15,12 +15,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
+use tether_core::compute::{JobRef, JobState, Outcome, Preset, TaskKind};
 use tether_core::content::HoldReason;
 use tether_core::shelf::ShelfKind;
 use tether_core::DeviceId;
 use tether_ipc::{
-    token, Client, Device, DeviceState, Endpoint, Event, HistoryItem, PairCode, Reply, Request, ShelfEntry, ShelfId,
-    Status, Token, TransferState, MAX_HISTORY_PAGE,
+    token, Client, Device, DeviceState, Endpoint, Event, HistoryItem, JobAnswer, JobEntry, PairCode, Reply, Request,
+    ShelfEntry, ShelfId, Status, Token, TransferState, MAX_HISTORY_PAGE,
 };
 
 use crate::term::{ago, preview, safe, short};
@@ -83,6 +84,56 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<ShelfCmd>,
     },
+    /// Jobs (Compute): run one on another device, watch, cancel, answer a request.
+    Job {
+        #[command(subcommand)]
+        action: Option<JobCmd>,
+    },
+    /// The job types this device offers, and who may run them here without asking.
+    Tasks {
+        #[command(subcommand)]
+        action: Option<TasksCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum JobCmd {
+    /// List jobs asked for here or running here (the default).
+    List,
+    /// Run PRESET on shelf item ITEM: zip, tar.zst, jpeg, png, webp (or jpeg:1920, png:3840 ...).
+    Run {
+        item: String,
+        preset: String,
+        /// The device to run it on (the first characters of its id); else the best one.
+        #[arg(long)]
+        on: Option<String>,
+        /// Wait until it ends.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Stop a job (one asked for here, or one running here).
+    Cancel { id: String },
+    /// Let a job that is waiting for an answer run here.
+    Allow {
+        id: String,
+        /// And let that device run this job type here from now on without asking.
+        #[arg(long)]
+        always: bool,
+    },
+    /// Refuse a job that is waiting for an answer here.
+    Deny { id: String },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum TasksCmd {
+    /// Show what this device offers and who may run it without asking (the default).
+    List,
+    /// Offer a job type (archive, images) to your other devices.
+    On { task: String },
+    /// Stop offering a job type.
+    Off { task: String },
+    /// Take back a device's "always allow" for a job type here.
+    Revoke { device: String, task: String },
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -137,6 +188,8 @@ pub async fn run<W: Write, R: BufRead>(command: Command, target: &Target, out: &
         Command::Resume => pause_cmd(target, out, false).await,
         Command::Rename { id, name } => rename_cmd(target, out, &id, &name).await,
         Command::Shelf { action } => shelf_cmd(target, out, action.unwrap_or(ShelfCmd::List)).await,
+        Command::Job { action } => job_cmd(target, out, action.unwrap_or(JobCmd::List)).await,
+        Command::Tasks { action } => tasks_cmd(target, out, action.unwrap_or(TasksCmd::List)).await,
     }
 }
 
@@ -280,6 +333,239 @@ async fn shelf_cmd<W: Write>(target: &Target, out: &mut W, action: ShelfCmd) -> 
                 r => return Err(unexpected(r)),
             }
         }
+    }
+    Ok(())
+}
+
+// --- Jobs (Compute) ---
+
+/// A job on the command line: its requester's first 8 hex characters and the
+/// request's sequence number, as `a1b2c3d4-17`.
+fn job_id_text(job: &JobRef) -> String {
+    format!("{}-{}", &job.device.to_hex()[..8], job.seq)
+}
+
+fn find_job<'a>(jobs: &'a [JobEntry], id: &str) -> Result<&'a JobEntry> {
+    let (author, seq) = id.trim().rsplit_once('-').ok_or_else(|| anyhow!("a job id looks like a1b2c3d4-17"))?;
+    let seq: u64 = seq.parse().map_err(|_| anyhow!("a job id looks like a1b2c3d4-17"))?;
+    let author = author.to_ascii_lowercase();
+    let matches: Vec<&JobEntry> =
+        jobs.iter().filter(|j| j.job.seq == seq && j.job.device.to_hex().starts_with(&author)).collect();
+    match matches[..] {
+        [one] if author.len() >= 4 => Ok(one),
+        [] => bail!("no job {} (run `tether job`)", safe(id, false)),
+        _ => bail!("{} names more than one job; give more of the id", safe(id, false)),
+    }
+}
+
+/// How a preset is written on the command line: `zip`, `tar.zst`, `jpeg`,
+/// `jpeg:1920`. Derived from `Preset::job_args`, so the two cannot drift.
+fn preset_text(preset: Preset) -> String {
+    match preset.job_args().as_deref() {
+        Some(["archive", kind]) => (*kind).to_string(),
+        Some(["images", format, "0"]) => (*format).to_string(),
+        Some(["images", format, edge]) => format!("{format}:{edge}"),
+        _ => format!("{preset:?}").to_lowercase(),
+    }
+}
+
+fn parse_preset(text: &str) -> Result<Preset> {
+    let text = text.trim().to_ascii_lowercase();
+    Preset::all().into_iter().find(|p| preset_text(*p) == text).ok_or_else(|| {
+        anyhow!("not a job preset: {} (try zip, tar.zst, jpeg, png, webp, jpeg:1920, webp:3840)", safe(&text, false))
+    })
+}
+
+fn parse_task(text: &str) -> Result<TaskKind> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "archive" => Ok(TaskKind::Archive),
+        "images" | "image" => Ok(TaskKind::Images),
+        "video" => Ok(TaskKind::Video),
+        "transcribe" | "transcription" => Ok(TaskKind::Transcribe),
+        other => bail!("not a job type: {} (archive, images, video, transcribe)", safe(other, false)),
+    }
+}
+
+fn task_text(task: TaskKind) -> &'static str {
+    match task {
+        TaskKind::Archive => "archive",
+        TaskKind::Images => "images",
+        TaskKind::Video => "video",
+        TaskKind::Transcribe => "transcribe",
+    }
+}
+
+fn outcome_text(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Done { output } => {
+            format!("done; the result is on the shelf as {}-{}", &output.device.to_hex()[..8], output.seq)
+        }
+        Outcome::Failed(code) => format!("failed ({code:?})"),
+        Outcome::Refused(code) => format!("refused ({code:?})"),
+        Outcome::Cancelled => "cancelled".to_string(),
+    }
+}
+
+fn job_state_text(j: &JobEntry) -> String {
+    match (&j.state, &j.status) {
+        (JobState::Ended(outcome), _) => outcome_text(outcome),
+        (JobState::Lost, _) => "lost: its device was removed".to_string(),
+        (JobState::Open { cancel_requested: true }, _) => "cancelling".to_string(),
+        (JobState::Open { .. }, _) if j.asking_here => "waiting for your answer".to_string(),
+        (JobState::Open { .. }, Some(s)) => format!("{:?} {}%", s.phase, s.permille / 10).to_lowercase(),
+        (JobState::Open { .. }, None) => "asked".to_string(),
+    }
+}
+
+async fn jobs(c: &mut Client) -> Result<Vec<JobEntry>> {
+    match c.request(&Request::Jobs).await? {
+        Reply::Jobs(j) => Ok(j),
+        r => Err(unexpected(r)),
+    }
+}
+
+/// A device by the first characters of its id (at least 4).
+fn find_device<'a>(list: &'a [Device], id: &str) -> Result<&'a Device> {
+    let prefix = id.trim().to_ascii_lowercase();
+    if prefix.len() < 4 {
+        bail!("give at least 4 characters of the device id (see `tether devices`)");
+    }
+    let matches: Vec<&Device> =
+        list.iter().filter(|d| is_member(d.state) && d.id.to_hex().starts_with(&prefix)).collect();
+    match matches[..] {
+        [one] => Ok(one),
+        [] => bail!("no device in the group starts with {}", safe(&prefix, false)),
+        _ => bail!("{} matches more than one device; give more characters", safe(&prefix, false)),
+    }
+}
+
+async fn job_cmd<W: Write>(target: &Target, out: &mut W, action: JobCmd) -> Result<()> {
+    let mut c = target.connect().await?;
+    let names = names(&devices(&mut c).await?);
+    match action {
+        JobCmd::List => {
+            let list = jobs(&mut c).await?;
+            if list.is_empty() {
+                writeln!(out, "No jobs yet. Run one with `tether job run ITEM zip` (see `tether shelf`).")?;
+            }
+            for j in &list {
+                let input = j.input_name.as_deref().map_or("(no longer on the shelf)".to_string(), |n| safe(n, false));
+                writeln!(
+                    out,
+                    "{:<14} {:<10} on {:<20} {}  {}",
+                    job_id_text(&j.job),
+                    preset_text(j.preset),
+                    who(&names, &j.worker),
+                    input,
+                    job_state_text(j)
+                )?;
+            }
+        }
+        JobCmd::Run { item, preset, on, wait } => {
+            let preset = parse_preset(&preset)?;
+            let item = find_shelf_item(&shelf(&mut c).await?, &item)?.id;
+            let worker = match on {
+                Some(on) => Some(find_device(&devices(&mut c).await?, &on)?.id),
+                None => None,
+            };
+            // Subscribe first, so the end cannot slip past.
+            let mut events = if wait { Some(target.connect().await?.subscribe().await?) } else { None };
+            let (job, worker) = match c.request(&Request::JobSubmit { item, preset, worker }).await? {
+                Reply::JobSubmitted { job, worker } => (job, worker),
+                r => return Err(unexpected(r)),
+            };
+            writeln!(out, "asked {} to run {}: job {}", who(&names, &worker), preset_text(preset), job_id_text(&job))?;
+            let Some(events) = events.as_mut() else { return Ok(()) };
+            out.flush()?;
+            loop {
+                match events.next().await? {
+                    Event::JobEnded { job: j, outcome } if j == job => {
+                        writeln!(out, "{}", outcome_text(&outcome))?;
+                        return match outcome {
+                            Outcome::Done { .. } => Ok(()),
+                            _ => bail!("the job did not finish"),
+                        };
+                    }
+                    Event::JobProgress { jobs, .. } => {
+                        if let Some(s) = jobs.iter().find(|s| s.job == job) {
+                            writeln!(out, "{}", format!("{:?} {}%", s.phase, s.permille / 10).to_lowercase())?;
+                            out.flush()?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        JobCmd::Cancel { id } => {
+            let job = find_job(&jobs(&mut c).await?, &id)?.job;
+            match c.request(&Request::JobCancel { job }).await? {
+                Reply::JobCancelled => writeln!(out, "asked to stop job {}", job_id_text(&job))?,
+                r => return Err(unexpected(r)),
+            }
+        }
+        JobCmd::Allow { id, always } => {
+            let job = find_job(&jobs(&mut c).await?, &id)?.job;
+            let answer = if always { JobAnswer::Always } else { JobAnswer::Once };
+            c.request(&Request::JobAnswer { job, answer }).await?;
+            writeln!(out, "{}", if always { "allowed, and from now on without asking" } else { "allowed this once" })?;
+        }
+        JobCmd::Deny { id } => {
+            let job = find_job(&jobs(&mut c).await?, &id)?.job;
+            c.request(&Request::JobAnswer { job, answer: JobAnswer::Deny }).await?;
+            writeln!(out, "refused")?;
+        }
+    }
+    Ok(())
+}
+
+async fn tasks_cmd<W: Write>(target: &Target, out: &mut W, action: TasksCmd) -> Result<()> {
+    let mut c = target.connect().await?;
+    let list = devices(&mut c).await?;
+    let names = names(&list);
+    let me = status(&mut c).await?.device;
+    let tasks = match action {
+        TasksCmd::List => match c.request(&Request::Tasks).await? {
+            Reply::Tasks(t) => t,
+            r => return Err(unexpected(r)),
+        },
+        TasksCmd::On { task } => {
+            match c.request(&Request::TaskOffer { task: parse_task(&task)?, offered: true }).await? {
+                Reply::Tasks(t) => t,
+                r => return Err(unexpected(r)),
+            }
+        }
+        TasksCmd::Off { task } => {
+            match c.request(&Request::TaskOffer { task: parse_task(&task)?, offered: false }).await? {
+                Reply::Tasks(t) => t,
+                r => return Err(unexpected(r)),
+            }
+        }
+        TasksCmd::Revoke { device, task } => {
+            let to = find_device(&list, &device)?.id;
+            c.request(&Request::GrantSet { to, task: parse_task(&task)?, allowed: false }).await?;
+            writeln!(
+                out,
+                "{} must now ask before running {} here",
+                who(&names, &to),
+                parse_task(&task).map(task_text)?
+            )?;
+            return Ok(());
+        }
+    };
+    if !tasks.supported {
+        writeln!(out, "This system cannot run jobs yet (no job sandbox here).")?;
+    } else if tasks.offered.is_empty() {
+        writeln!(out, "This device offers no job types. Offer one with `tether tasks on archive`.")?;
+    } else {
+        let offered: Vec<&str> = tasks.offered.iter().map(|t| task_text(*t)).collect();
+        writeln!(out, "This device offers: {}", offered.join(", "))?;
+    }
+    let grants = match c.request(&Request::Grants).await? {
+        Reply::Grants(g) => g,
+        r => return Err(unexpected(r)),
+    };
+    for (_, to, task) in grants.iter().filter(|(on, _, _)| *on == me) {
+        writeln!(out, "  {} may run {} here without asking", who(&names, to), task_text(*task))?;
     }
     Ok(())
 }
@@ -463,7 +749,21 @@ async fn watch_cmd<W: Write>(target: &Target, out: &mut W, count: Option<u32>) -
             | Event::NoteNoop { .. }
             | Event::LowStorage { .. }
             | Event::ShelfChanged
-            | Event::ShelfProgress { .. } => {}
+            | Event::ShelfProgress { .. }
+            | Event::JobsChanged
+            | Event::JobProgress { .. } => {}
+            Event::JobAsk { job, from, preset, input_name, size } => writeln!(
+                out,
+                "{} asks to run {} on {} ({}) here. Answer with `tether job allow {id}` (add --always to stop asking) or `tether job deny {id}`.",
+                who(&names, &from),
+                preset_text(preset),
+                safe(&input_name, false),
+                size_text(size),
+                id = job_id_text(&job)
+            )?,
+            Event::JobEnded { job, outcome } => {
+                writeln!(out, "job {} ended: {}", job_id_text(&job), outcome_text(&outcome))?
+            }
             Event::Received { from, held, .. } => writeln!(
                 out,
                 "{} sent this device an item{}",
@@ -634,6 +934,37 @@ mod tests {
         );
         let cli = parse(&["status", "--profile", "left"]).unwrap();
         assert_eq!((cli.profile.as_str(), cli.command), ("left", Command::Status));
+    }
+
+    #[test]
+    fn job_commands_and_presets_parse() {
+        assert_eq!(
+            parse(&["job", "run", "abcd1234-3", "jpeg:1920", "--on", "beef", "--wait"]).unwrap().command,
+            Command::Job {
+                action: Some(JobCmd::Run {
+                    item: "abcd1234-3".into(),
+                    preset: "jpeg:1920".into(),
+                    on: Some("beef".into()),
+                    wait: true
+                })
+            }
+        );
+        assert_eq!(parse(&["job"]).unwrap().command, Command::Job { action: None });
+        assert_eq!(
+            parse(&["tasks", "on", "archive"]).unwrap().command,
+            Command::Tasks { action: Some(TasksCmd::On { task: "archive".into() }) }
+        );
+        // Every preset has one name, and it reads back as itself.
+        let mut names = HashSet::new();
+        for preset in Preset::all() {
+            let name = preset_text(preset);
+            assert!(names.insert(name.clone()), "two presets are called {name}");
+            assert_eq!(parse_preset(&name).unwrap(), preset);
+        }
+        assert_eq!(parse_preset("ZIP").unwrap(), Preset::ArchiveZip);
+        assert!(parse_preset("rm -rf").is_err());
+        assert_eq!(parse_task("Images").unwrap(), TaskKind::Images);
+        assert!(parse_task("shell").is_err());
     }
 
     #[test]

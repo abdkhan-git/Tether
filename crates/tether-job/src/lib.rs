@@ -343,6 +343,44 @@ fn convert(from: &Path, to: &Path, format: ImageFormat, edge: Edge) -> Result<()
     Ok(())
 }
 
+/// The whole program: `args` are the arguments after the program name (and
+/// after `job`, when `tetherd job ...` runs it). Prints progress and the
+/// result to standard output, problems to standard error, and returns the
+/// exit code. The working folder is the job folder.
+pub fn main_with_args(args: &[String]) -> i32 {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(preset) = Preset::from_job_args(&args) else {
+        eprintln!("tether-job: not a job: {args:?}");
+        return EXIT_USAGE;
+    };
+    let dir = match std::env::current_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("tether-job: no working folder: {e}");
+            return EXIT_FAILED;
+        }
+    };
+    let stdout = io::stdout();
+    let mut report = |permille: u16| {
+        let mut out = stdout.lock();
+        let _ = writeln!(out, "progress {permille}");
+        let _ = out.flush();
+    };
+    match run(preset, &dir, &mut report) {
+        Ok(done) => {
+            println!("done {} {} {}", done.items, done.skipped, done.output.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("tether-job: {e}");
+            match e {
+                JobError::BadInput(_) => EXIT_BAD_INPUT,
+                JobError::Io(_) => EXIT_FAILED,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

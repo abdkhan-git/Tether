@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, bail, Result};
 use quinn::Connection;
 use serde::{Deserialize, Serialize};
-use tether_core::pulse::{self, Battery, Beat, Detector, Health, BEAT_MS, MAX_MACS, WATCH_MS};
+use tether_core::compute::{JobStatus, TaskKind};
+use tether_core::pulse::{self, Battery, Beat, Datagram, Detector, Health, Liveness, BEAT_MS, MAX_MACS, WATCH_MS};
 use tether_core::DeviceId;
 use tether_ipc::{DevicePulse, Event};
 use tether_os::health::{Sample, Sampler};
@@ -22,8 +23,9 @@ use tracing::{debug, warn};
 
 use crate::ctx::{Ctx, State};
 
-/// Beats a peer may send per second before the rest are dropped.
-const MAX_BEATS_PER_SECOND: u32 = 4;
+/// Datagrams (beats and job progress) a peer may send per second before the
+/// rest are dropped: a beat every 2 s and progress twice a second fit.
+const MAX_DATAGRAMS_PER_SECOND: u32 = 4;
 /// A device is told about low storage at most this often.
 const LOW_STORAGE_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// Wake packets to one device at most this often.
@@ -58,8 +60,47 @@ struct Peer {
     health: Option<Health>,
     detector: Detector,
     watching_until: Instant,
-    /// Start of the current one-second window, and beats in it.
+    /// Start of the current one-second window, and datagrams in it.
     window: (Instant, u32),
+    /// Compute: the job types it offers, and its jobs as it last reported them.
+    offers: Vec<TaskKind>,
+    jobs: Vec<JobStatus>,
+}
+
+/// What the job picker needs to know about a connected device.
+pub(crate) struct PeerView {
+    pub device: DeviceId,
+    pub liveness: Option<Liveness>,
+    pub health: Option<Health>,
+    pub offers: Vec<TaskKind>,
+    /// Jobs it reports running or waiting.
+    pub jobs: usize,
+}
+
+/// This device's latest health.
+pub(crate) fn local_health(s: &State) -> Option<Health> {
+    s.pulse.local.clone()
+}
+
+/// Every device heard from, as the job picker sees it.
+pub(crate) fn peer_views(s: &State) -> Vec<PeerView> {
+    let at = s.pulse.ms(Instant::now());
+    s.pulse
+        .peers
+        .iter()
+        .map(|(device, p)| PeerView {
+            device: *device,
+            liveness: p.detector.liveness(at),
+            health: p.health.clone(),
+            offers: p.offers.clone(),
+            jobs: p.jobs.len(),
+        })
+        .collect()
+}
+
+/// What each device last said about its jobs.
+pub(crate) fn job_statuses(s: &State) -> HashMap<DeviceId, Vec<JobStatus>> {
+    s.pulse.peers.iter().map(|(d, p)| (*d, p.jobs.clone())).collect()
 }
 
 fn unix_ms() -> u64 {
@@ -106,6 +147,7 @@ impl PulseState {
 fn health_of(s: Sample) -> Health {
     Health {
         cpu_permille: s.cpu_permille.min(1000),
+        cpus: std::thread::available_parallelism().map_or(1, |n| n.get().min(usize::from(pulse::MAX_CPUS)) as u16),
         mem_used: s.mem_used,
         mem_total: s.mem_total,
         disk_free: s.disk_free,
@@ -123,7 +165,8 @@ impl Ctx {
     pub fn beat(&self) -> Option<Beat> {
         let s = self.lock();
         let watching = Instant::now() < s.pulse.watched_until;
-        s.pulse.local.clone().map(|health| Beat { watching, health })
+        let offers = crate::jobs::offered(&s);
+        s.pulse.local.clone().map(|health| Beat { watching, health, offers })
     }
 
     /// Someone here is looking at devices.
@@ -146,22 +189,32 @@ impl Ctx {
                 detector: Detector::new(),
                 watching_until: now,
                 window: (now, 0),
+                offers: Vec::new(),
+                jobs: Vec::new(),
             });
             if now.duration_since(p.window.0) >= Duration::from_secs(1) {
                 p.window = (now, 0);
             }
             p.window.1 += 1;
-            if p.window.1 > MAX_BEATS_PER_SECOND {
+            if p.window.1 > MAX_DATAGRAMS_PER_SECOND {
                 return;
             }
-            let beat = match Beat::decode(bytes) {
-                Ok(beat) => beat,
+            let beat = match Datagram::decode(bytes) {
+                Ok(Datagram::Beat(beat)) => beat,
+                Ok(Datagram::Jobs(jobs)) => {
+                    // Progress only: it does not count as a beat.
+                    p.jobs = jobs.clone();
+                    drop(s);
+                    self.emit(Event::JobProgress { worker: peer, jobs });
+                    return;
+                }
                 Err(e) => {
-                    debug!(%peer, ?e, "dropped a malformed beat");
+                    debug!(%peer, ?e, "dropped a malformed datagram");
                     return;
                 }
             };
             p.detector.beat(at);
+            p.offers = beat.offers.clone();
             if beat.watching {
                 p.watching_until = now + Duration::from_millis(WATCH_MS);
             }
@@ -379,7 +432,7 @@ mod tests {
             macs,
             ..Default::default()
         };
-        Beat { watching: true, health }.encode()
+        Beat { watching: true, health, offers: vec![] }.encode()
     }
 
     const MAC: [u8; 6] = [0x00, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E];

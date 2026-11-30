@@ -6,6 +6,7 @@
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
+use tether_core::compute::{Choice, JobRef, JobState, JobStatus, Outcome, Preset, TaskKind};
 use tether_core::content::HoldReason;
 use tether_core::notes::{Span, TextChange};
 use tether_core::pulse::{Health, Liveness};
@@ -13,7 +14,7 @@ use tether_core::shelf::ShelfKind;
 use tether_core::{Delta, DeviceId, NoteRef, NoteRevision, Timestamp};
 
 /// Bumped on any change to the messages below; both ends must match.
-pub const PROTOCOL_VERSION: u16 = 10;
+pub const PROTOCOL_VERSION: u16 = 11;
 /// Largest request a client may send (a paste that fills a note: 256 KiB of text).
 pub const MAX_REQUEST_BYTES: usize = 320 << 10;
 /// Largest reply or event the daemon sends (one clipboard item can be 1 MiB).
@@ -174,8 +175,84 @@ pub enum Request {
         offset: u64,
         len: u32,
     },
+    /// Jobs (Compute) this device asked for or works on, newest first.
+    Jobs,
+    /// The devices that could run `preset` on `item`, best first.
+    JobChoices {
+        item: ShelfId,
+        preset: Preset,
+    },
+    /// Ask a device to run a job on a shelf item; without `worker`, the best
+    /// device is chosen. The worker may ask its user first.
+    JobSubmit {
+        item: ShelfId,
+        preset: Preset,
+        worker: Option<DeviceId>,
+    },
+    /// Stop a job: one this device asked for (every device learns of it), or
+    /// one running here (this device's own say).
+    JobCancel {
+        job: JobRef,
+    },
+    /// This device's user answers a job's request to run here.
+    JobAnswer {
+        job: JobRef,
+        answer: JobAnswer,
+    },
+    /// The job types this device offers, and whether it can offer any.
+    Tasks,
+    /// Offer a job type to this device's devices, or stop offering it.
+    TaskOffer {
+        task: TaskKind,
+        offered: bool,
+    },
+    /// Every "always allow" in force: (device it is over, device given it, job type).
+    Grants,
+    /// Let `to` run `task` here without asking, or take that back.
+    GrantSet {
+        to: DeviceId,
+        task: TaskKind,
+        allowed: bool,
+    },
     /// Turn this connection into a stream of [`Event`]s.
     Subscribe,
+}
+
+/// How this device's user answered a job's request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JobAnswer {
+    /// Run this one job.
+    Once,
+    /// Run it, and let that device run this job type here without asking.
+    Always,
+    Deny,
+}
+
+/// Most jobs in one [`Reply::Jobs`].
+pub const MAX_JOBS: usize = 200;
+
+/// A job, as the app shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobEntry {
+    pub job: JobRef,
+    pub worker: DeviceId,
+    pub preset: Preset,
+    pub input: ShelfId,
+    /// The input's name, if it is still on the shelf.
+    pub input_name: Option<String>,
+    pub submitted: Timestamp,
+    pub state: JobState,
+    /// The worker's latest report, while it is running or waiting there.
+    pub status: Option<JobStatus>,
+    /// This device's user is being asked whether it may run here.
+    pub asking_here: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tasks {
+    /// This system has the job sandbox; without it, nothing can be offered.
+    pub supported: bool,
+    pub offered: Vec<TaskKind>,
 }
 
 /// An editor window, for as long as it has a note open: random, so that the
@@ -285,6 +362,17 @@ pub enum Reply {
     /// An item's files: relative path (empty for a single file) and size.
     ShelfEntries(Vec<(String, u64)>),
     ShelfBytes(Vec<u8>),
+    Jobs(Vec<JobEntry>),
+    JobChoices(Vec<Choice>),
+    JobSubmitted {
+        job: JobRef,
+        worker: DeviceId,
+    },
+    JobCancelled,
+    Answered,
+    Tasks(Tasks),
+    Grants(Vec<(DeviceId, DeviceId, TaskKind)>),
+    Granted,
     Subscribed,
 }
 
@@ -470,6 +558,16 @@ pub enum Event {
     /// A transfer to this device moved on (at most a few times a second per
     /// item), stopped, or finished (`state` is `None` once all of it is here).
     ShelfProgress { root: [u8; 32], have: u64, total: u64, state: Option<TransferState> },
+    /// A job was asked for, answered, ended, or its permission changed: fetch
+    /// the jobs again.
+    JobsChanged,
+    /// How the jobs on `worker` are going (a few times a second at most).
+    JobProgress { worker: DeviceId, jobs: Vec<JobStatus> },
+    /// A device asks to run a job here: ask this device's user.
+    JobAsk { job: JobRef, from: DeviceId, preset: Preset, input_name: String, size: u64 },
+    /// A job this device asked for has ended (its result, if any, is on the
+    /// shelf and on its way here).
+    JobEnded { job: JobRef, outcome: Outcome },
     /// This subscriber fell behind and missed events; refresh everything.
     Lagged { missed: u64 },
 }

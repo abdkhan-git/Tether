@@ -101,6 +101,15 @@ The tool must be contained even when it is fully compromised by its input. A cra
 
 Per worker: 1 job running at a time (adjustable to 4), at most 32 waiting, at most 8 waiting from any one requester. Requests: `ttl_ms` at most 24 h. Progress: at most 2 datagrams a second per job.
 
+## The daemon worker as built (milestone 3)
+
+- **One program.** The sandbox runs a copy of `tetherd` itself in `job` mode (`tetherd job zip`), which goes straight to the `tether-job` library: no runtime, no keys, no network. Nothing extra ships, and the daemon's tests always have the tool. The copy lives in `<profile>\tools\` and is replaced only when `tetherd` changes (by hash).
+- **First run is slow, once.** Windows checks a newly written program on its first run: about 2.4 s here, against 69 ms for the next job. Real profiles keep the copy, so only the first job after an install or update pays it.
+- **Order matters.** A job is recorded as started (sealed in the store) in the same step that starts it; one found started but not running after a restart ends as `Failed(Interrupted)`. The job folder, which holds the input unencrypted, is removed *before* `JobEnd` is signed (the end-to-end test caught it the other way round), and the whole jobs folder is emptied at every start.
+- **Progress** is a `Datagram::Jobs` (at most 8 statuses), sent when it changes at most twice a second. Only beats feed the failure detector. Each beat now carries the device's core count and the job types it offers.
+- **Sandboxes per profile.** Each real profile has its own AppContainer (`Tether.Compute.<profile>`); throwaway daemons share `Tether.Compute.Ephemeral`, so tests leave no profile per run behind. Creating a profile retries briefly, for two processes doing it at once.
+- **Not yet:** a requester retries interrupted jobs (at most twice, best device first), but not yet a job whose worker went silent mid-run; video and transcription refuse to be offered until milestone 5.
+
 ## Simulator invariants
 
 A compute model in `tether-sim`. Devices offer job types, grant and withdraw permissions, submit and cancel jobs; workers start and finish them, and crash and restart from their store. The adversary signs grants as itself that try to name another device as the one affected (impossible by construction, and checked), sends `JobEnd` for jobs it is not the worker of and `JobCancel` for jobs it did not submit, and submits jobs with no grant.

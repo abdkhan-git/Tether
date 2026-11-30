@@ -197,6 +197,31 @@ async fn handle(ctx: &Ctx, quic: &quinn::Endpoint, request: Request) -> Result<R
         Request::ShelfRead { item, file, offset, len } => {
             Reply::ShelfBytes(ctx.shelf_read(item, &file, offset, len).await?)
         }
+        Request::Jobs => Reply::Jobs(ctx.jobs_list()),
+        Request::JobChoices { item, preset } => Reply::JobChoices(ctx.job_choices(item, preset)?),
+        Request::JobSubmit { item, preset, worker } => {
+            let (job, worker, op) = ctx.job_submit(item, preset, worker)?;
+            net::broadcast(ctx, op);
+            Reply::JobSubmitted { job, worker }
+        }
+        Request::JobCancel { job } => {
+            if let Some(op) = ctx.job_cancel(job)? {
+                net::broadcast(ctx, op);
+            }
+            Reply::JobCancelled
+        }
+        // Only this device's user can answer: the control channel is theirs alone.
+        Request::JobAnswer { job, answer } => {
+            net::broadcast_all(ctx, ctx.job_answer(job, answer)?);
+            Reply::Answered
+        }
+        Request::Tasks => Reply::Tasks(ctx.tasks()),
+        Request::TaskOffer { task, offered } => Reply::Tasks(ctx.task_offer(task, offered)?),
+        Request::Grants => Reply::Grants(ctx.grants_list()),
+        Request::GrantSet { to, task, allowed } => {
+            net::broadcast(ctx, ctx.grant_set(to, task, allowed)?);
+            Reply::Granted
+        }
         Request::Subscribe => bail!("Subscribe is handled before this point"),
     })
 }

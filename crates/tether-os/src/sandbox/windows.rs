@@ -107,22 +107,31 @@ fn container(name: &str) -> io::Result<ContainerSid> {
     static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one_at_a_time = CREATING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let w = wide(OsStr::new(name));
-    let mut sid: PSID = null_mut();
-    // SAFETY: the strings are NUL-terminated and live for the call; no
-    // capabilities (null, 0); `sid` is a valid place for the result.
-    let hr = unsafe { CreateAppContainerProfile(w.as_ptr(), w.as_ptr(), w.as_ptr(), null(), 0, &mut sid) };
-    if hr >= 0 {
-        return Ok(ContainerSid(sid));
-    }
-    if hr as u32 == 0x8007_0000 | ERROR_ALREADY_EXISTS {
-        // SAFETY: as above.
-        let hr = unsafe { DeriveAppContainerSidFromAppContainerName(w.as_ptr(), &mut sid) };
+    // Another process may be creating the same profile right now (only on a
+    // machine's first run of it); the lock above cannot see it, so try again.
+    let mut last = 0;
+    for attempt in 0..5u64 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100 * attempt));
+        }
+        let mut sid: PSID = null_mut();
+        // SAFETY: the strings are NUL-terminated and live for the call; no
+        // capabilities (null, 0); `sid` is a valid place for the result.
+        let hr = unsafe { CreateAppContainerProfile(w.as_ptr(), w.as_ptr(), w.as_ptr(), null(), 0, &mut sid) };
         if hr >= 0 {
             return Ok(ContainerSid(sid));
         }
-        return Err(io::Error::from_raw_os_error(hr));
+        last = hr;
+        if hr as u32 == 0x8007_0000 | ERROR_ALREADY_EXISTS {
+            // SAFETY: as above.
+            let hr = unsafe { DeriveAppContainerSidFromAppContainerName(w.as_ptr(), &mut sid) };
+            if hr >= 0 {
+                return Ok(ContainerSid(sid));
+            }
+            last = hr;
+        }
     }
-    Err(io::Error::from_raw_os_error(hr))
+    Err(io::Error::from_raw_os_error(last))
 }
 
 /// Add an entry to `path`'s access list giving the container `rights`

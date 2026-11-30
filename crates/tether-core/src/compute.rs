@@ -237,7 +237,7 @@ pub enum RefuseCode {
 }
 
 /// Why a worker may start a job without asking, or that it must ask.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Permission {
     /// The worker asked for it itself.
     Own,
@@ -273,7 +273,7 @@ impl JobInfo {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobState {
     /// Not ended yet. `cancel_requested` once its requester asked to cancel.
     Open { cancel_requested: bool },
@@ -281,6 +281,32 @@ pub enum JobState {
     Ended(Outcome),
     /// No outcome, and its worker has been revoked: it never will have one.
     Lost,
+}
+
+/// Most jobs one progress datagram describes.
+pub const MAX_JOB_STATUSES: usize = 8;
+
+/// Where a job stands on its worker, as the worker reports it (a datagram,
+/// never in the log): display only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobStatus {
+    pub job: JobRef,
+    pub phase: Phase,
+    /// Of the current phase, in tenths of a percent.
+    pub permille: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    /// Waiting its turn.
+    Queued,
+    /// Waiting for the worker's user to allow it.
+    Asking,
+    /// Fetching its input.
+    Fetching,
+    Running,
+    /// Putting its result on the shelf.
+    Finishing,
 }
 
 /// One device the picker may send a job to, as Pulse and the log describe it.
@@ -315,7 +341,7 @@ pub struct Need {
 }
 
 /// A device the job could go to, with its estimated time to finish.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub device: DeviceId,
     pub permission: Permission,

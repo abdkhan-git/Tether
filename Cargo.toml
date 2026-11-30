@@ -17,6 +17,7 @@ opt-level = 3
 tether-cli = { path = "crates/tether-cli", version = "0.1.0" }
 tether-core = { path = "crates/tether-core", version = "0.1.0" }
 tether-ipc = { path = "crates/tether-ipc", version = "0.1.0" }
+tether-job = { path = "crates/tether-job", version = "0.1.0" }
 tether-os = { path = "crates/tether-os", version = "0.1.0" }
 anyhow = "1"
 arboard = "3"

@@ -159,3 +159,50 @@ async fn history_pages_past_the_daemon_page_size() {
     let three = tether(&ctl, &["history", "-n", "3"], "").await.unwrap();
     assert_eq!(three.lines().count(), 3);
 }
+
+/// Compute from the command line: offer a job type, ask for a job, answer it
+/// on the other device, watch it end. Windows only (the job sandbox).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_runs_from_the_command_line() {
+    let (mut a, ctl_a) = Daemon::with_control("alpha");
+    let (mut b, ctl_b) = Daemon::with_control("bravo");
+    pair(&mut b, &mut a);
+    let offered = tether(&ctl_b, &["tasks", "on", "archive"], "").await.unwrap();
+    assert!(offered.contains("This device offers: archive"), "{offered}");
+
+    let dir = std::env::temp_dir().join(format!("tether-cli-job-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("Docs")).unwrap();
+    std::fs::write(dir.join("Docs").join("a.txt"), b"hello").unwrap();
+    let added = tether(&ctl_a, &["shelf", "add", &dir.join("Docs").to_string_lossy()], "").await.unwrap();
+    let item = added.trim().rsplit(' ').next().unwrap().to_string();
+    let b_id = tether(&ctl_b, &["status"], "").await.unwrap();
+    let b_hex: String = b_id
+        .split_whitespace()
+        .find(|w| w.len() >= 8 && w.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap()
+        .chars()
+        .take(8)
+        .collect();
+
+    // A asks and waits; B's user answers from B's own command line.
+    let (out, task) = spawn_tether(&ctl_a, &["job", "run", &item, "zip", "--on", &b_hex, "--wait"]);
+    wait_until("B to be asked", || out.text().contains("asked")).await;
+    let mut answered = String::new();
+    for _ in 0..100 {
+        let list = tether(&ctl_b, &["job"], "").await.unwrap();
+        if let Some(line) = list.lines().find(|l| l.contains("waiting for your answer")) {
+            let id = line.split_whitespace().next().unwrap().to_string();
+            answered = tether(&ctl_b, &["job", "allow", &id], "").await.unwrap();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(answered.contains("allowed this once"), "B never saw the request: {answered}");
+    tokio::time::timeout(Duration::from_secs(120), task).await.unwrap().unwrap().unwrap();
+    let text = out.text();
+    assert!(text.contains("done; the result is on the shelf as"), "{text}");
+    let list = tether(&ctl_a, &["job"], "").await.unwrap();
+    assert!(list.contains("zip") && list.contains("done"), "{list}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

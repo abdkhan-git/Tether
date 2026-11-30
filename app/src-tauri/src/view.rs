@@ -285,6 +285,8 @@ pub enum Event {
         editor: String,
         n: u64,
     },
+    /// Jobs (Compute) changed or moved on: fetch them again.
+    JobsChanged,
     Lagged,
 }
 
@@ -328,6 +330,12 @@ impl From<ipc::Event> for Event {
                 };
                 Event::ShelfProgress { root: hex::encode(root), have, total, state, reason }
             }
+            // Compute: the page fetches the jobs again (its screens come in
+            // milestone 4, with the permission prompt in the main window only).
+            ipc::Event::JobsChanged
+            | ipc::Event::JobProgress { .. }
+            | ipc::Event::JobAsk { .. }
+            | ipc::Event::JobEnded { .. } => Event::JobsChanged,
             ipc::Event::Lagged { .. } => Event::Lagged,
         }
     }

@@ -141,7 +141,7 @@ impl Shelf {
     }
 
     /// An item's manifest, if the store holds it (decoded once, then kept).
-    fn manifest(&self, root: &[u8; 32]) -> Option<Arc<Manifest>> {
+    pub(crate) fn manifest(&self, root: &[u8; 32]) -> Option<Arc<Manifest>> {
         if let Some(m) = lock(&self.manifests).get(root) {
             return Some(m.clone());
         }
@@ -152,7 +152,7 @@ impl Shelf {
     }
 
     /// Bytes of an item held here, counting each distinct chunk once.
-    fn have(&self, item: &ShelfItem) -> u64 {
+    pub(crate) fn have(&self, item: &ShelfItem) -> u64 {
         if item.text.is_some() {
             return item.size;
         }
@@ -166,7 +166,7 @@ impl Shelf {
             .sum()
     }
 
-    fn complete(&self, item: &ShelfItem) -> bool {
+    pub(crate) fn complete(&self, item: &ShelfItem) -> bool {
         item.text.is_some()
             || self
                 .manifest(&item.item.root)
@@ -359,7 +359,7 @@ fn mark_downloaded(_path: &Path) {
 /// Write `entry` from the store into a new file at `path`, never replacing
 /// anything: the name is claimed first, the bytes go to a temporary file
 /// beside it, which is flushed and renamed over the claim.
-fn write_entry(store: &ChunkStore, entry: &Entry, path: &Path) -> Result<()> {
+pub(crate) fn write_entry(store: &ChunkStore, entry: &Entry, path: &Path) -> Result<()> {
     let dir = path.parent().ok_or_else(|| anyhow!("no folder to write into"))?;
     OpenOptions::new()
         .write(true)
@@ -411,7 +411,7 @@ impl Ctx {
         self.lock().log.shelf(now)
     }
 
-    fn shelf_item(&self, id: ShelfId) -> Result<ShelfItem> {
+    pub(crate) fn shelf_item(&self, id: ShelfId) -> Result<ShelfItem> {
         self.live_shelf()
             .into_iter()
             .find(|i| i.item.device == id.author && i.item.seq == id.seq)
@@ -463,6 +463,7 @@ impl Ctx {
         let live = self.live_shelf();
         self.shelf.refresh_serving(&live);
         self.shelf.wake.notify_one();
+        self.jobs_wake.notify_one(); // a job's input may have arrived or gone
         self.emit(Event::ShelfChanged);
     }
 
@@ -702,7 +703,7 @@ impl Ctx {
 }
 
 /// Start fetching `root` unless a transfer of it is already running.
-fn start_transfer(ctx: &Ctx, root: [u8; 32], size: u64) {
+pub(crate) fn start_transfer(ctx: &Ctx, root: [u8; 32], size: u64) {
     {
         let mut t = lock(&ctx.shelf.transfers);
         if t.get(&root).is_some_and(|t| t.state == TransferState::Fetching) {
@@ -727,6 +728,11 @@ fn start_transfer(ctx: &Ctx, root: [u8; 32], size: u64) {
             }
         }
     });
+}
+
+/// Where a transfer of `root` to this device stands: (have, total, state).
+pub(crate) fn transfer_state(ctx: &Ctx, root: [u8; 32]) -> Option<(u64, u64, TransferState)> {
+    lock(&ctx.shelf.transfers).get(&root).map(|t| (t.have, t.total, t.state.clone()))
 }
 
 /// Ask connected peers for an item's manifest, one after another.

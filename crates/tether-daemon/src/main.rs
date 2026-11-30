@@ -11,6 +11,7 @@ mod ctx;
 mod discovery;
 mod input;
 mod ipc;
+mod jobs;
 mod keystore;
 mod net;
 mod notes;
@@ -85,8 +86,18 @@ fn data_dir(profile: &str) -> Result<PathBuf> {
     Ok(base.join("Tether").join(profile))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // `tetherd job ...`: one of Tether's own Compute jobs, run by a daemon
+    // inside the job sandbox (jobs.rs). Nothing else starts: no runtime, no
+    // keys, no network, no logging set-up.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("job") {
+        std::process::exit(tether_job::main_with_args(&argv[2..]));
+    }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(daemon())
+}
+
+async fn daemon() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
@@ -115,6 +126,7 @@ async fn main() -> Result<()> {
     let mut log = OpLog::new(key.clone());
     let paused = loaded.as_ref().is_some_and(|l| l.paused);
     let wake_book = loaded.as_ref().and_then(|l| l.wake_book.clone());
+    let jobs_saved = loaded.as_ref().and_then(|l| l.jobs.clone());
     let store = match loaded {
         Some(l) => {
             if let Some(aside) = &l.set_aside {
@@ -159,6 +171,19 @@ async fn main() -> Result<()> {
     if let Some(book) = wake_book {
         ctx.lock().pulse.load_book(&book);
     }
+    if let Some(saved) = jobs_saved {
+        ctx.load_jobs(&saved);
+    }
+    let job_dirs = job_dirs(&args)?;
+    {
+        let mut s = ctx.lock();
+        s.jobs.dirs = Some(job_dirs.clone());
+        // Throwaway daemons (tests, demos) share one sandbox, so they leave no
+        // AppContainer profile per run behind.
+        s.jobs.container =
+            if args.ephemeral { "Tether.Compute.Ephemeral".to_string() } else { jobs::container_for(&args.profile) };
+    }
+    ctx.jobs_seen_existing();
     if paused {
         ctx.lock().paused = true;
         info!("sync is paused on this device: copies stay here until it is resumed");
@@ -210,6 +235,7 @@ async fn main() -> Result<()> {
     tokio::spawn(pulse::sample_loop(ctx.clone()));
     ctx.shelf_changed(); // what may be served, from the log as loaded
     tokio::spawn(shelf::shelf_loop(ctx.clone()));
+    tokio::spawn(jobs::jobs_loop(ctx.clone()));
     tokio::spawn(net::reconnect_loop(ctx.clone(), endpoint.clone(), args.peer.clone()));
     let _mdns = if args.no_mdns { None } else { Some(discovery::start(ctx.clone(), port)?) };
 
@@ -236,7 +262,28 @@ async fn main() -> Result<()> {
     }
     endpoint.close(0u32.into(), b"shutdown");
     endpoint.wait_idle().await;
+    let _ = std::fs::remove_dir_all(&job_dirs.work); // inputs and outputs of jobs never left behind
+    if args.ephemeral {
+        let _ = std::fs::remove_dir_all(&job_dirs.tools);
+    }
     Ok(())
+}
+
+/// Where Compute keeps its tool and runs jobs: beside the database, or for an
+/// ephemeral daemon in a private temporary folder. The jobs folder is emptied
+/// at start: a crash may have left a job's input in it, unencrypted.
+fn job_dirs(args: &Args) -> Result<jobs::JobDirs> {
+    let base = if args.ephemeral {
+        let random = getrandom::u64().unwrap_or(0);
+        std::env::temp_dir().join(format!("tether-{}-{random:016x}", args.profile))
+    } else {
+        data_dir(&args.profile)?
+    };
+    let dirs = jobs::JobDirs { tools: base.join("tools"), work: base.join("jobs") };
+    let _ = std::fs::remove_dir_all(&dirs.work);
+    std::fs::create_dir_all(&dirs.work).with_context(|| format!("creating {}", dirs.work.display()))?;
+    std::fs::create_dir_all(&dirs.tools).with_context(|| format!("creating {}", dirs.tools.display()))?;
+    Ok(dirs)
 }
 
 /// A local copy: record it (unless it must stay local) and push it to peers.

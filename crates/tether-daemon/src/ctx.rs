@@ -90,6 +90,8 @@ pub struct State {
     pub notes: NoteCache,
     /// Heartbeats and health (`pulse.rs`).
     pub pulse: PulseState,
+    /// Compute: jobs offered, asked about, queued and running here (`jobs.rs`).
+    pub jobs: crate::jobs::JobsState,
     store: Option<Store>,
 }
 
@@ -112,6 +114,8 @@ pub struct Ctx {
     /// The shared shelf's bytes: chunk store, transfers (`shelf.rs`). Its own
     /// locks, never taken while holding the state lock.
     pub shelf: Arc<Shelf>,
+    /// Something about jobs changed: the jobs loop looks again (`jobs.rs`).
+    pub jobs_wake: Arc<tokio::sync::Notify>,
 }
 
 /// Strip control and direction-changing characters from a name a peer chose,
@@ -162,11 +166,22 @@ impl Ctx {
             paused: false,
             notes: NoteCache::new(),
             pulse: PulseState::new(),
+            jobs: crate::jobs::JobsState::default(),
             store,
         };
         let (events, _) = broadcast::channel(EVENT_QUEUE);
         let shelf = Arc::new(Shelf::new(chunks));
-        let ctx = Self { state: Arc::new(Mutex::new(state)), gate, tls: Arc::new(tls), clock, deliver, events, shelf };
+        let jobs_wake = Arc::new(tokio::sync::Notify::new());
+        let ctx = Self {
+            state: Arc::new(Mutex::new(state)),
+            gate,
+            tls: Arc::new(tls),
+            clock,
+            deliver,
+            events,
+            shelf,
+            jobs_wake,
+        };
         Self::refresh_own_name(&mut ctx.lock());
         ctx.refresh_gate();
         ctx
@@ -234,6 +249,15 @@ impl Ctx {
         }
     }
 
+    /// Save Compute's settings and the jobs started here.
+    pub(crate) fn save_jobs_bytes(s: &mut State, bytes: &[u8]) {
+        if let Some(store) = s.store.as_mut() {
+            if let Err(e) = store.set_jobs(bytes) {
+                error!(error = %e, "could not save the jobs started here");
+            }
+        }
+    }
+
     /// Save how to wake the other devices (Pulse).
     pub(crate) fn save_wake_book(s: &mut State, bytes: &[u8]) {
         if let Some(store) = s.store.as_mut() {
@@ -290,7 +314,7 @@ impl Ctx {
     /// clipboard item according to the delivery policy.
     pub fn apply(&self, ops: Vec<Op>) -> ApplyOutcome {
         let now = self.clock.now_ms();
-        let (out, delivery, changed, new_items, item_changes, renamed, received, shelf_changed) = {
+        let (out, delivery, changed, new_items, item_changes, renamed, received, shelf_changed, jobs_changed) = {
             let mut s = self.lock();
             let before = s.log.version_vector();
             let out = s.log.apply_batch(ops, now);
@@ -398,10 +422,23 @@ impl Ctx {
                 || fresh.iter().any(|op| {
                     matches!(op.kind, OpKind::ShelfAdd { .. } | OpKind::ShelfRemove { .. } | OpKind::ShelfPin { .. })
                 });
-            (out, delivery, changed, new_items, item_changes, renamed, received, shelf)
+            let jobs = changed
+                || fresh.iter().any(|op| {
+                    matches!(
+                        op.kind,
+                        OpKind::Grant { .. }
+                            | OpKind::JobSubmit { .. }
+                            | OpKind::JobCancel { .. }
+                            | OpKind::JobEnd { .. }
+                    )
+                });
+            (out, delivery, changed, new_items, item_changes, renamed, received, shelf, jobs)
         };
         if shelf_changed {
             self.shelf_changed();
+        }
+        if jobs_changed {
+            self.jobs_changed();
         }
         if let Some(d) = delivery {
             (self.deliver)(d);

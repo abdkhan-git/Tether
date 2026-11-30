@@ -5736,12 +5736,14 @@ dependencies = [
  "tether-cli",
  "tether-core",
  "tether-ipc",
+ "tether-job",
  "tether-os",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "x509-parser",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

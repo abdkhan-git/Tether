@@ -183,6 +183,8 @@ pub struct Loaded {
     pub paused: bool,
     /// How to wake the other devices (Pulse), as `pulse.rs` saved it.
     pub wake_book: Option<Vec<u8>>,
+    /// Compute: the job types offered and the jobs started here (`jobs.rs`).
+    pub jobs: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -211,7 +213,8 @@ impl Store {
             }
         };
         let wake_book = store.load_meta("wake")?;
-        Ok(Loaded { store, root, ops, dropped, imported, set_aside, paused, wake_book })
+        let jobs = store.load_meta("jobs")?;
+        Ok(Loaded { store, root, ops, dropped, imported, set_aside, paused, wake_book, jobs })
     }
 
     /// A sealed value from `meta`, if there is one that opens.
@@ -231,6 +234,20 @@ impl Store {
                 [sealed],
             )
             .context("saving how to wake devices")?;
+        Ok(())
+    }
+
+    /// Save Compute's settings and the jobs started here (they must survive a
+    /// crash, so a job never runs twice).
+    pub fn set_jobs(&mut self, bytes: &[u8]) -> Result<()> {
+        let sealed = self.sealer.seal(Slot::Meta("jobs"), bytes)?;
+        self.conn
+            .execute(
+                "INSERT INTO meta (name, sealed) VALUES ('jobs', ?1)
+                 ON CONFLICT (name) DO UPDATE SET sealed = excluded.sealed",
+                [sealed],
+            )
+            .context("saving the jobs started here")?;
         Ok(())
     }
 
