@@ -87,6 +87,7 @@ Not done yet:
 - **Compute tools (2026-11-30):** the owner had ffmpeg installed with winget (Gyan.FFmpeg) and whisper.cpp (64-bit CPU build) with the base model in `%LOCALAPPDATA%Programswhisper-cpp`; Tether copies the tools it is pointed at and never bundles or downloads them.
 - **Drop (F4), decided with the owner:** items up to 64 MB fetched ahead, bigger ones when taken; unpinned items leave after 7 days; taken-out files go to Downloads\\Tether with the Mark of the Web; the bytes never enter the log; a fetch never leaves less than 2 GB free on the disk (2026-11-27, replacing Pulse's 5 GB / 5 % line, which the owner's desktop is below). Order after P3 (2026-11-27): finish Drop, then Compute, then F3 localhost bridge, F12 Drive, and F2 Flow when the laptop is beside the desktop.
 
+- **Localhost bridge (F3), decided with the owner (2026-11-30):** lives on Devices, no tab; the devices that may reach a port are picked per share (all ticked by default); the other device listens on its own localhost automatically while both are online; a share lasts until stopped and pauses itself if a different program takes the port. Design: [bridge-design.md](bridge-design.md).
 - **Compute (F8), decided with the owner (2026-11-30):** all four job types (folder to archive, images, video with ffmpeg, transcription with whisper.cpp), fixed presets defined on the worker; results become shelf items the requesting device fetches at once; it lives on Files and Devices, no tab. Design: [compute-design.md](compute-design.md).
 
 ## Build status (2026-11-26)

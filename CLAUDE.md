@@ -4,7 +4,7 @@ Peer-to-peer, end-to-end encrypted sync for clipboard, files and workspaces acro
 
 ## Continuing work
 
-When the owner says "let's continue" (or starts a new session without a specific task), read [docs/HANDOFF.md](docs/HANDOFF.md) first; its "Current state" says where to start (as of 2026-11-30: **F3 localhost bridge**, starting with its design note and threat model; F8 Compute is done on one machine, see [docs/compute-design.md](docs/compute-design.md), see [docs/compute-design.md](docs/compute-design.md); Drop is done on one machine). It holds the current state, the next unchecked step, open decisions and the working agreements. Check it against the code (`git log`, the files it names) before acting. At the end of every task or session, update HANDOFF.md: tick finished steps, rewrite "Current state" and "Next up", add a session-log line. The owner runs git: give commands, never commit, no Claude attribution.
+When the owner says "let's continue" (or starts a new session without a specific task), read [docs/HANDOFF.md](docs/HANDOFF.md) first; its "Current state" says where to start (as of 2026-11-30: **F3 localhost bridge, milestone 1 (core and simulator)**; its design note and threat model are done, see [docs/bridge-design.md](docs/bridge-design.md); F8 Compute is done on one machine, see [docs/compute-design.md](docs/compute-design.md); Drop is done on one machine). It holds the current state, the next unchecked step, open decisions and the working agreements. Check it against the code (`git log`, the files it names) before acting. At the end of every task or session, update HANDOFF.md: tick finished steps, rewrite "Current state" and "Next up", add a session-log line. The owner runs git: give commands, never commit, no Claude attribution.
 
 ## Work that needs a second device
 
@@ -25,7 +25,7 @@ Before planning or changing anything, read:
 - [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md): why this project exists, what the owner is optimizing for (big-tech offer; latency, race conditions, correctness), ideas rejected, key decisions, and current build status.
 - [docs/SECURITY.md](docs/SECURITY.md): threat model, the rules every change must follow, the capability model, and known open vulnerabilities. Security is a hard requirement from the owner.
 - [docs/ROADMAP.md](docs/ROADMAP.md): the flagship features (F1 to F15), how each stays safe, the phase order, and the in-app feature map (which page each feature lives on).
-- Feature design notes: [docs/notes-design.md](docs/notes-design.md) (F11 Notes: Fugue CRDT, editors and OT), [docs/drop-design.md](docs/drop-design.md) (F4 Drop: shelf, chunks, the owner's decisions), [docs/compute-design.md](docs/compute-design.md) (F8 Compute: grants, jobs, sandbox, the owner's decisions).
+- Feature design notes: [docs/notes-design.md](docs/notes-design.md) (F11 Notes: Fugue CRDT, editors and OT), [docs/drop-design.md](docs/drop-design.md) (F4 Drop: shelf, chunks, the owner's decisions), [docs/compute-design.md](docs/compute-design.md) (F8 Compute: grants, jobs, sandbox, the owner's decisions), [docs/bridge-design.md](docs/bridge-design.md) (F3 localhost bridge: port grants, the bridge connection, loopback and rebinding checks, the owner's decisions).
 
 ## Layout
 

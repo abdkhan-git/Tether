@@ -64,7 +64,7 @@ Each feature is something the user does in the Tether window or tray, not only s
 | Shelf | Drag anything onto the shelf; drag it out on another computer. Lives in Files (today's Transfers) plus a floating shelf | F4 | Done on one machine (Files page, preview without saving, floating shelf on Alt+Shift+D, drag out); the two-machine resume test waits for the laptop |
 | Files + Devices (Compute) | From a shelf item, "Run on…": convert a video, convert or resize images, transcribe, pack a folder into an archive, on the best device; watch progress, cancel; the result comes back on the shelf. Devices cards show the job types each offers, its running jobs and who may run them without asking. Not a tab of its own | F8 | Done on one machine (Windows; 2026-11-30): archive, images, video (ffmpeg) and transcription (whisper.cpp); Run sheet and Jobs in Files, offers, tools and "always allow" on Devices, the prompt; the laptop run waits for the laptop |
 | Desk | One keyboard and mouse across both screens | F2 | Planned (P4, needs both machines side by side) |
-| Network | Share `localhost:3000` with your other devices | F3 | Planned (P4) |
+| Devices (bridge) | Share `localhost:3000` with chosen devices from this device's card; on theirs it opens as their own `localhost`, with Open in browser. Not a tab of its own | F3 | Designed (2026-11-30, [bridge-design.md](bridge-design.md)); building |
 | Drive | Open shared folders from another computer on demand | F12 | Planned (P4) |
 | Rules | Build "when this happens, do that" automations | F13 | Later (P6) |
 | Timeline | Scroll back through what happened and restore it | F14 | Later (P6) |
