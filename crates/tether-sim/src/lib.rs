@@ -7,12 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use tether_core::compute::{Capability, FailCode, Outcome, TaskKind};
 use tether_core::delta::{transform, Delta};
 use tether_core::live::LiveNote;
 use tether_core::notes::{Doc, Edit, Run, Side};
 use tether_core::shelf::{text_root, ShelfKind, ShelfRef, DEFAULT_TTL_MS};
 use tether_core::{DeviceId, DeviceKey, ItemId, NoteRef, Op, OpKind, OpLog, Timestamp};
 
+mod compute;
 pub mod transfer;
 
 /// Chunk transfers simulated per seed (see `transfer`).
@@ -94,6 +96,15 @@ pub struct Report {
     pub note_metas: usize,
     /// Device renames.
     pub renames: usize,
+    /// Compute: jobs asked for, started, refused; cancels; grants given or
+    /// withdrawn; meddling by members that are not part of a job; worker crashes.
+    pub jobs_submitted: usize,
+    pub jobs_started: usize,
+    pub jobs_refused: usize,
+    pub job_cancels: usize,
+    pub grants: usize,
+    pub meddles: usize,
+    pub worker_crashes: usize,
     pub revoked: bool,
     /// `None` when every invariant held.
     pub failure: Option<String>,
@@ -117,6 +128,8 @@ struct Device {
     version: u64,
     /// An editor window per note, following the note's patches with a lag.
     editors: BTreeMap<NoteRef, Editor>,
+    /// Compute: what it offers, started and is running.
+    worker: compute::Worker,
 }
 
 /// What an editor shows: the text at some version, and the patches it has
@@ -145,6 +158,7 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
             notes: BTreeMap::new(),
             version: 0,
             editors: BTreeMap::new(),
+            worker: compute::Worker::new(&mut rng),
         })
         .collect();
     let root = devices[0].log.me();
@@ -162,6 +176,7 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
     let revoke_at = rng.chance(cfg.revocation_rate).then(|| rng.below(cfg.steps as u64) as usize);
     // Every pin and delete a device made, kept for the oracle in `check_marks`.
     let mut marks: Vec<Op> = Vec::new();
+    let mut jobs = compute::Oracle::default();
 
     for step in 0..cfg.steps {
         now += 1 + rng.below(50);
@@ -303,6 +318,11 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
                 }
             }
             devices[d].created = devices[d].log.ops_from(devices[d].log.me()).len() as u64;
+        } else if (56..62).contains(&roll) {
+            if let Err(failure) = compute::step(&mut devices, &mut marks, &mut jobs, &mut report, now, &mut rng) {
+                report.failure = Some(format!("step {step}: {failure}"));
+                return report;
+            }
         } else {
             let from = rng.below(n as u64) as usize;
             let to = (from + 1 + rng.below(n as u64 - 1) as usize) % n;
@@ -326,28 +346,25 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
     for d in &mut devices {
         d.partitioned = false;
     }
-    for _ in 0..(2 * n + 4) {
-        for from in 0..n {
-            for to in 0..n {
-                if from != to {
-                    // Page until caught up, but stop when a page makes no
-                    // progress: the receiver may rightly refuse what is left.
-                    loop {
-                        let applied = sync(&mut devices, from, to, now, 0.0, &mut rng).1;
-                        if applied == 0 || !more(&devices, from, to) {
-                            break;
-                        }
-                    }
-                }
+    heal(&mut devices, now, &mut rng);
+    // Workers deal with what reached them, a few rounds, syncing in between.
+    for _ in 0..4 {
+        now += 500;
+        for d in devices.iter_mut() {
+            if let Err(failure) = compute::drain(d, &mut marks, &mut jobs, &mut report, now, &mut rng) {
+                report.failure = Some(format!("draining jobs: {failure}"));
+                return report;
             }
         }
+        heal(&mut devices, now, &mut rng);
     }
 
     report.failure = check_local_invariants(&devices)
         .or_else(|| check_convergence(&devices))
         .or_else(|| check_marks(&devices, &marks))
         .or_else(|| check_notes(&devices, &marks))
-        .or_else(|| check_shelf(&devices, &marks, now));
+        .or_else(|| check_shelf(&devices, &marks, now))
+        .or_else(|| compute::check(&devices, &marks));
     for i in 0..TRANSFERS {
         if report.failure.is_some() {
             break;
@@ -362,6 +379,27 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
         }
     }
     report
+}
+
+/// Let every pair sync until nothing moves.
+fn heal(devices: &mut [Device], now: u64, rng: &mut Rng) {
+    let n = devices.len();
+    for _ in 0..(2 * n + 4) {
+        for from in 0..n {
+            for to in 0..n {
+                if from != to {
+                    // Page until caught up, but stop when a page makes no
+                    // progress: the receiver may rightly refuse what is left.
+                    loop {
+                        let applied = sync(devices, from, to, now, 0.0, rng).1;
+                        if applied == 0 || !more(devices, from, to) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn physical(now: u64, skew_ms: i64) -> u64 {
@@ -540,7 +578,24 @@ fn attack(devices: &mut [Device], attacker: &DeviceKey, now: u64, rng: &mut Rng)
     let author_id = devices[author].log.me();
     let next = devices[victim].log.ops_from(author_id).len() as u64 + 1;
     let ts = devices[victim].log.clock();
-    let forged = match rng.below(8) {
+    let forged = match rng.below(10) {
+        // Ends a job as a member that is its worker, signed by the attacker.
+        // Honest devices never fail a job with `BadOutput`, so holding it is a forgery.
+        9 => {
+            let Some(job) = devices[victim].log.jobs().into_keys().next() else { return };
+            let outcome = Outcome::Failed(FailCode::BadOutput);
+            let mut op = Op::sign(attacker, next, ts, OpKind::JobEnd { job, outcome });
+            op.device = author_id;
+            op
+        }
+        // Grants a member power over itself... to itself, signed by the
+        // attacker. Honest devices never grant to themselves.
+        8 => {
+            let cap = Capability::TasksRun(TaskKind::Video);
+            let mut op = Op::sign(attacker, next, ts, OpKind::Grant { to: author_id, cap, allowed: true });
+            op.device = author_id;
+            op
+        }
         // Takes a real item off the shelf, signed by the attacker, claiming
         // to be a member. If it stuck, `check_shelf` would find it missing.
         7 => {
@@ -612,6 +667,9 @@ fn holds_forgery(log: &OpLog) -> bool {
         OpKind::NoteEdit { edit, .. } => edit.inserts.iter().any(|r| r.text == FORGED),
         OpKind::NoteMeta { title, notebook, .. } => [title, notebook].iter().any(|f| f.as_deref() == Some(FORGED)),
         OpKind::ShelfAdd { name, .. } => name == FORGED,
+        OpKind::JobEnd { outcome, .. } => *outcome == Outcome::Failed(FailCode::BadOutput),
+        OpKind::Grant { to, .. } => *to == op.device,
+        OpKind::JobSubmit { .. } | OpKind::JobCancel { .. } => false,
         OpKind::DeviceRevoked { .. }
         | OpKind::Pin { .. }
         | OpKind::Delete { .. }
@@ -972,9 +1030,18 @@ mod tests {
         let (mut edits, mut stale, mut metas) = (0, 0, 0);
         let (mut adds, mut removes, mut pins) = (0, 0, 0);
         let (mut fetched, mut forged, mut restarts) = (0, 0, 0);
+        let (mut submitted, mut started, mut refused, mut cancels, mut grants, mut meddles, mut crashes) =
+            (0, 0, 0, 0, 0, 0, 0);
         for seed in 0..300 {
             let report = run(seed, &cfg);
             assert!(report.failure.is_none(), "seed {seed} failed: {:?}", report.failure);
+            submitted += report.jobs_submitted;
+            started += report.jobs_started;
+            refused += report.jobs_refused;
+            cancels += report.job_cancels;
+            grants += report.grants;
+            meddles += report.meddles;
+            crashes += report.worker_crashes;
             attacks += report.attacks;
             revocations += report.revoked as usize;
             deletes += report.deletes;
@@ -991,7 +1058,19 @@ mod tests {
             restarts += report.transfer_restarts;
         }
         assert!(
-            fetched > 10_000 && forged > 1_000 && restarts > 100,
+            submitted > 1_000
+                && started > 200
+                && refused > 200
+                && cancels > 100
+                && grants > 300
+                && meddles > 100
+                && crashes > 300,
+            "compute must be exercised: {submitted} submitted, {started} started, {refused} refused, {cancels} cancels, {grants} grants, {meddles} meddles, {crashes} crashes"
+        );
+        // Restarts depend on the random stream, which every new feature shifts
+        // (94 in 300 seeds after Compute was added; over 100 before).
+        assert!(
+            fetched > 10_000 && forged > 1_000 && restarts > 80,
             "chunk transfers must be exercised: {fetched} {forged} {restarts}"
         );
         assert!(adds > 1_000 && removes > 300 && pins > 300, "the shelf must be exercised: {adds} {removes} {pins}");

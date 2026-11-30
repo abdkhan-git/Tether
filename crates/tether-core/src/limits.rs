@@ -38,7 +38,12 @@ pub fn op_size(op: &Op) -> usize {
                 title.as_ref().map_or(0, String::len) + notebook.as_ref().map_or(0, String::len)
             }
             OpKind::ShelfAdd { name, text, .. } => name.len() + text.as_ref().map_or(0, String::len),
-            OpKind::ShelfRemove { .. } | OpKind::ShelfPin { .. } => 0,
+            OpKind::ShelfRemove { .. }
+            | OpKind::ShelfPin { .. }
+            | OpKind::Grant { .. }
+            | OpKind::JobSubmit { .. }
+            | OpKind::JobCancel { .. }
+            | OpKind::JobEnd { .. } => 0,
         }
 }
 
@@ -72,5 +77,8 @@ pub fn op_within_limits(op: &Op) -> bool {
                 shelf_add_ok(*kind, name, *size, root, text, *ttl_ms)
             }
             OpKind::ShelfRemove { .. } | OpKind::ShelfPin { .. } => true,
+            // Everything else in a job is an enum or a fixed-size reference.
+            OpKind::JobSubmit { ttl_ms, .. } => *ttl_ms > 0 && *ttl_ms <= crate::compute::MAX_JOB_TTL_MS,
+            OpKind::Grant { .. } | OpKind::JobCancel { .. } | OpKind::JobEnd { .. } => true,
         }
 }

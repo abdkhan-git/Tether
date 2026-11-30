@@ -23,7 +23,7 @@ From the laptop, convert a video, resize a folder of photos, transcribe a record
 
 ```
 OpKind::Grant     { to: DeviceId, cap: Capability, allowed: bool }       // about the author's own device only
-OpKind::JobSubmit { task: TaskKind, preset: Preset, input: ShelfRef, worker: DeviceId, ttl_ms: u64 }
+OpKind::JobSubmit { preset: Preset, input: ShelfRef, worker: DeviceId, ttl_ms: u64 }  // the job type follows from the preset
 OpKind::JobCancel { job: JobRef }                                         // effective only from the job's submitter
 OpKind::JobEnd    { job: JobRef, outcome: Outcome }                       // effective only from the job's worker
 Outcome = Done { output: ShelfRef } | Failed(FailCode) | Refused(RefuseCode) | Cancelled
@@ -31,7 +31,7 @@ Outcome = Done { output: ShelfRef } | Failed(FailCode) | Refused(RefuseCode) | C
 
 - **A grant is always about its author.** `Grant` has no field naming the device it applies to: the device it applies to is whoever signed it. Forging one would mean forging that device's signature. `OpLog::grants()` takes the latest grant per `(author, to, capability)` by `order_key`; grants from a revoked device, or to one, count for nothing. `Capability::TasksRun(TaskKind)` is the only variant for now; `PortsConnect` and `InputControl` join it with F3 and F2. Grants live in the log, not in local settings, because SECURITY.md wants them agreed on by every device and auditable. The requester can then show which devices will take a job without asking, and the Devices page can show every grant.
 - **Why requests go in the log** (not as direct messages): they are signed, survive a disconnect (a job asked of a sleeping desktop starts when it wakes, by Wake-on-LAN or by hand), apply once, and leave a record for Timeline (F14) and Rules (F13) later. Each is about 120 bytes. A request names its input as a shelf item, so **inputs come only from your devices**, as chunks already verified by hash.
-- **`ttl_ms`** (at most 24 h) bounds how long a request waits. A request older than that is refused, never started.
+- **`ttl_ms`** (at most 24 h) bounds how long a request waits. A request older than that is refused, never started. A request may claim to be up to 5 minutes in the future, so a worker whose clock is a minute behind still takes it (the first version allowed 30 s, like `Send`, and the simulator, which skews clocks by up to a minute each way, showed workers refusing good requests). Without that bound, a timestamp far in the future would keep a request alive past its time to live.
 - **The job state is a function of the log**, like the shelf: `OpLog::jobs(now)` gives each job's state, and `JobCancel` and `JobEnd` from the wrong author are ignored. The first `JobEnd` wins; a later one is ignored. The simulator checks this against an oracle.
 - **Progress is not in the log.** The worker sends a small `JobStatus` QUIC datagram (job, phase, per mille, ETA) at most twice a second while a job runs, alongside Pulse's beats. Receivers drop anything faster. A lost datagram costs nothing: the next one replaces it.
 

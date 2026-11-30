@@ -71,6 +71,18 @@ pub enum OpKind {
         pinned: Option<bool>,
         trashed: Option<bool>,
     },
+    /// Give (or take back) a power over **the author's own device**. There is
+    /// no field naming the device it applies to: that is whoever signed it, so
+    /// no device can grant anything on another. The latest per `(to, cap)` wins.
+    Grant { to: DeviceId, cap: crate::compute::Capability, allowed: bool },
+    /// Ask `worker` to run a job on a shelf item. The job is this operation's
+    /// `(device, seq)`; its type follows from the preset. The worker refuses
+    /// it if it has not started `ttl_ms` after it was asked for.
+    JobSubmit { preset: crate::compute::Preset, input: crate::shelf::ShelfRef, worker: DeviceId, ttl_ms: u64 },
+    /// Ask to stop a job. Counts only from the device that asked for the job.
+    JobCancel { job: crate::compute::JobRef },
+    /// How a job ended. Counts only from the job's worker; the first one wins.
+    JobEnd { job: crate::compute::JobRef, outcome: crate::compute::Outcome },
 }
 
 /// A note, named by the `(device, seq)` of the `NoteCreate` that made it.

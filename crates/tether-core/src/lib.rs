@@ -10,6 +10,7 @@
 
 pub mod backoff;
 pub mod clock;
+pub mod compute;
 pub mod content;
 pub mod delta;
 pub mod fetch;
@@ -31,7 +32,7 @@ pub use hlc::{Hlc, Timestamp};
 pub use identity::{DeviceId, DeviceKey, Signature};
 pub use log::{
     derive_trust, ApplyResult, BatchOutcome, ItemId, LocalError, Marks, NoteInfo, NoteRevision, OpLog, Rejection,
-    ShelfItem, Trust, VersionVector,
+    ShelfItem, StartCheck, Trust, VersionVector,
 };
 pub use op::{item_hash, send_is_fresh, ItemRef, NoteRef, Op, OpKind};
 pub use wire::{Blob, DecodeError, Message, BLOB_HERE, BLOB_NOT_HERE};

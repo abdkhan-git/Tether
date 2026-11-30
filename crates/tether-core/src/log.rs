@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use crate::compute::{Capability, JobInfo, JobRef, JobState, Outcome, Permission, RefuseCode};
 use crate::limits::{op_size, op_within_limits, MAX_OPS_PER_MESSAGE, MAX_PAGE_BYTES, MAX_TEXT_BYTES};
 use crate::notes::{Doc, Edit, MAX_NOTEBOOK_BYTES, MAX_TITLE_BYTES};
 use crate::op::{item_hash, ItemRef, NoteRef};
@@ -82,6 +83,10 @@ pub struct ShelfItem {
     /// When it leaves the shelf (wall-clock ms); `None` while pinned or if it stays.
     pub expires_ms: Option<u64>,
 }
+
+/// What decides which of two changes to the same thing is the later one:
+/// HLC time, then author, then sequence number.
+type OrderKey = (Timestamp, DeviceId, u64);
 
 /// A pause longer than this starts a new revision.
 const REVISION_GAP_MS: u64 = 120_000;
@@ -304,6 +309,9 @@ impl OpLog {
                     || notebook.as_ref().is_some_and(|n| n.len() > MAX_NOTEBOOK_BYTES) =>
             {
                 return Err(LocalError::NameTooLong)
+            }
+            OpKind::JobSubmit { ttl_ms, .. } if *ttl_ms == 0 || *ttl_ms > crate::compute::MAX_JOB_TTL_MS => {
+                return Err(LocalError::TooLarge)
             }
             _ => {}
         }
@@ -849,6 +857,120 @@ impl OpLog {
             .collect();
         marks
     }
+
+    /// Grants in force, as `(on, to, capability)`: the device the power is
+    /// over (always the grant's author), the device given it, and what. The
+    /// latest effective grant per triple wins, by (HLC time, device, seq).
+    /// A grant from or to a device that is not an active member counts for
+    /// nothing. A function of the operations held.
+    pub fn grants(&self) -> BTreeSet<(DeviceId, DeviceId, Capability)> {
+        let mut latest: BTreeMap<(DeviceId, DeviceId, Capability), (OrderKey, bool)> = BTreeMap::new();
+        for op in self.all_ops().filter(|op| self.is_effective(op)) {
+            if let OpKind::Grant { to, cap, allowed } = op.kind {
+                let key = (op.ts, op.device, op.seq);
+                let slot = latest.entry((op.device, to, cap)).or_insert((key, allowed));
+                if key > slot.0 {
+                    *slot = (key, allowed);
+                }
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|((on, to, _), (_, allowed))| *allowed && self.trust.is_active(*on) && self.trust.is_active(*to))
+            .map(|(grant, _)| grant)
+            .collect()
+    }
+
+    /// Every job asked for, with its state (see [`JobState`]): ended by the
+    /// first effective `JobEnd` its worker signed (a `Done` must name an item
+    /// the worker added); otherwise lost if its worker was revoked, or open,
+    /// noting whether the device that asked for it has asked to cancel.
+    /// `JobEnd` and `JobCancel` from any other author are ignored. A function
+    /// of the operations held.
+    pub fn jobs(&self) -> BTreeMap<JobRef, JobInfo> {
+        let mut jobs = BTreeMap::new();
+        let mut ends: BTreeMap<JobRef, Vec<(OrderKey, Outcome)>> = BTreeMap::new();
+        let mut cancels: BTreeMap<JobRef, BTreeSet<DeviceId>> = BTreeMap::new();
+        for op in self.all_ops().filter(|op| self.is_effective(op)) {
+            match op.kind {
+                OpKind::JobSubmit { preset, input, worker, ttl_ms } => {
+                    let job = JobRef { device: op.device, seq: op.seq };
+                    let state = JobState::Open { cancel_requested: false };
+                    jobs.insert(job, JobInfo { job, worker, preset, input, submitted: op.ts, ttl_ms, state });
+                }
+                OpKind::JobEnd { job, outcome } => {
+                    ends.entry(job).or_default().push(((op.ts, op.device, op.seq), outcome));
+                }
+                OpKind::JobCancel { job } => {
+                    cancels.entry(job).or_default().insert(op.device);
+                }
+                _ => {}
+            }
+        }
+        for info in jobs.values_mut() {
+            let worker = info.worker;
+            let end = ends
+                .get(&info.job)
+                .into_iter()
+                .flatten()
+                .filter(|((_, author, _), outcome)| {
+                    *author == worker && !matches!(outcome, Outcome::Done { output } if output.device != worker)
+                })
+                .min_by_key(|(key, _)| *key);
+            info.state = match end {
+                Some((_, outcome)) => JobState::Ended(*outcome),
+                None if !self.trust.is_active(worker) => JobState::Lost,
+                None => JobState::Open {
+                    cancel_requested: cancels.get(&info.job).is_some_and(|by| by.contains(&info.job.device)),
+                },
+            };
+        }
+        jobs
+    }
+
+    /// What this device, as a job's worker, should do with it at local time
+    /// `now_ms` (see [`StartCheck`]). The daemon checks what only it knows
+    /// (whether it offers the job type, its limits, queue and disk) as well.
+    pub fn job_check(&self, job: JobRef, now_ms: u64) -> StartCheck {
+        let me = self.me();
+        let Some(info) = self.jobs().remove(&job).filter(|i| i.worker == me) else { return StartCheck::NotMine };
+        match info.state {
+            JobState::Ended(_) | JobState::Lost => return StartCheck::Ended,
+            JobState::Open { cancel_requested: true } => return StartCheck::Cancel,
+            JobState::Open { cancel_requested: false } => {}
+        }
+        if !self.trust.is_active(job.device) {
+            return StartCheck::Refuse(RefuseCode::NotMember);
+        }
+        if !info.is_fresh(now_ms) {
+            return StartCheck::Refuse(RefuseCode::Stale);
+        }
+        if !self.shelf(now_ms).iter().any(|item| item.item == info.input) {
+            return StartCheck::Refuse(RefuseCode::InputGone);
+        }
+        StartCheck::Run(if job.device == me {
+            Permission::Own
+        } else if self.grants().contains(&(me, job.device, Capability::TasksRun(info.task()))) {
+            Permission::Granted
+        } else {
+            Permission::Ask
+        })
+    }
+}
+
+/// What a worker should do with a job (see [`OpLog::job_check`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartCheck {
+    /// There is no such job, or it is for another device.
+    NotMine,
+    /// It has ended (or will never run): nothing to do.
+    Ended,
+    /// Its requester asked to cancel before it started: end it as cancelled.
+    Cancel,
+    /// End it as refused, for this reason.
+    Refuse(RefuseCode),
+    /// It may run: straight away, or after asking this device's user.
+    Run(Permission),
 }
 
 #[cfg(test)]
@@ -1313,5 +1435,178 @@ mod tests {
         assert_eq!(ids(&a), vec![copy.id()]);
         b.apply_batch(vec![revoke], 6_002);
         assert!(b.is_revoked());
+    }
+
+    // Compute (F8): grants and jobs.
+
+    use crate::compute::{Edge, ImageFormat, Preset, TaskKind};
+    use crate::shelf::{text_root, ShelfKind, ShelfRef};
+
+    /// Three devices in one group, all holding the same operations.
+    fn trio() -> [OpLog; 3] {
+        let (mut a, mut b) = pair();
+        let kc = DeviceKey::for_test(3);
+        a.append_local(OpKind::DeviceAdded { device: kc.id(), name: "c".into() }, 1_500).unwrap();
+        let mut c = OpLog::new(kc);
+        c.set_root(a.me());
+        sync(&a, &mut b);
+        sync(&a, &mut c);
+        [a, b, c]
+    }
+
+    fn sync_all(logs: &mut [OpLog; 3]) {
+        for _ in 0..2 {
+            for from in 0..3 {
+                for to in 0..3 {
+                    if from != to {
+                        let src = logs[from].clone();
+                        sync(&src, &mut logs[to]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Put text on the shelf; returns the item.
+    fn shelve(log: &mut OpLog, text: &str, t: u64) -> ShelfRef {
+        let kind = OpKind::ShelfAdd {
+            kind: ShelfKind::Text,
+            name: "note.txt".into(),
+            size: text.len() as u64,
+            root: text_root(text),
+            text: Some(text.into()),
+            ttl_ms: 0,
+        };
+        let op = log.append_local(kind, t).unwrap();
+        ShelfRef { device: op.device, seq: op.seq, root: text_root(text) }
+    }
+
+    fn submit(log: &mut OpLog, preset: Preset, input: ShelfRef, worker: DeviceId, t: u64) -> JobRef {
+        let op = log.append_local(OpKind::JobSubmit { preset, input, worker, ttl_ms: 60_000 }, t).unwrap();
+        JobRef { device: op.device, seq: op.seq }
+    }
+
+    fn grant(log: &mut OpLog, to: DeviceId, task: TaskKind, allowed: bool, t: u64) {
+        log.append_local(OpKind::Grant { to, cap: Capability::TasksRun(task), allowed }, t).unwrap();
+    }
+
+    #[test]
+    fn a_grant_is_power_over_its_author_only() {
+        let mut logs = trio();
+        let [a, b, c] = [logs[0].me(), logs[1].me(), logs[2].me()];
+        let video = Capability::TasksRun(TaskKind::Video);
+        // c tries to let b run videos on a. All it can express is a grant on c.
+        grant(&mut logs[2], b, TaskKind::Video, true, 10_000);
+        let input = shelve(&mut logs[1], "clip", 10_001);
+        let on_a = submit(&mut logs[1], Preset::VideoH265, input, a, 10_002);
+        let on_c = submit(&mut logs[1], Preset::VideoH265, input, c, 10_003);
+        sync_all(&mut logs);
+        for log in &logs {
+            assert_eq!(log.grants(), BTreeSet::from([(c, b, video)]));
+        }
+        assert_eq!(logs[0].job_check(on_a, 10_100), StartCheck::Run(Permission::Ask));
+        assert_eq!(logs[2].job_check(on_c, 10_100), StartCheck::Run(Permission::Granted));
+        // Only the worker acts on a job.
+        assert_eq!(logs[2].job_check(on_a, 10_100), StartCheck::NotMine);
+
+        // a allows b to run videos, not images; then takes it back.
+        grant(&mut logs[0], b, TaskKind::Video, true, 10_200);
+        let images = Preset::Image { format: ImageFormat::Jpeg, edge: Edge::Px1920 };
+        let image_on_a = submit(&mut logs[1], images, input, a, 10_201);
+        sync_all(&mut logs);
+        assert_eq!(logs[0].job_check(on_a, 10_300), StartCheck::Run(Permission::Granted));
+        assert_eq!(logs[0].job_check(image_on_a, 10_300), StartCheck::Run(Permission::Ask));
+        grant(&mut logs[0], b, TaskKind::Video, false, 10_400);
+        assert_eq!(logs[0].job_check(on_a, 10_500), StartCheck::Run(Permission::Ask));
+        // a's own jobs need no grant.
+        let own = submit(&mut logs[0], Preset::VideoH265, input, a, 10_600);
+        assert_eq!(logs[0].job_check(own, 10_700), StartCheck::Run(Permission::Own));
+    }
+
+    #[test]
+    fn only_the_requester_cancels_and_only_the_worker_ends_a_job() {
+        let mut logs = trio();
+        let a = logs[0].me();
+        let input = shelve(&mut logs[1], "doc", 10_000);
+        let job = submit(&mut logs[1], Preset::ArchiveZip, input, a, 10_001);
+        sync_all(&mut logs);
+        // c, a member but neither side of the job, tries both.
+        logs[2].append_local(OpKind::JobCancel { job }, 10_100).unwrap();
+        logs[2].append_local(OpKind::JobEnd { job, outcome: Outcome::Cancelled }, 10_101).unwrap();
+        // a claims a result that is b's item, not its own.
+        logs[0].append_local(OpKind::JobEnd { job, outcome: Outcome::Done { output: input } }, 10_102).unwrap();
+        sync_all(&mut logs);
+        for log in &logs {
+            assert_eq!(log.jobs()[&job].state, JobState::Open { cancel_requested: false });
+        }
+        assert_eq!(logs[0].job_check(job, 10_200), StartCheck::Run(Permission::Ask));
+
+        logs[1].append_local(OpKind::JobCancel { job }, 10_300).unwrap();
+        sync_all(&mut logs);
+        assert_eq!(logs[0].jobs()[&job].state, JobState::Open { cancel_requested: true });
+        assert_eq!(logs[0].job_check(job, 10_400), StartCheck::Cancel);
+
+        // The worker's first outcome wins, and the job is over.
+        let output = shelve(&mut logs[0], "doc.zip", 10_500);
+        logs[0].append_local(OpKind::JobEnd { job, outcome: Outcome::Done { output } }, 10_501).unwrap();
+        logs[0].append_local(OpKind::JobEnd { job, outcome: Outcome::Cancelled }, 10_502).unwrap();
+        sync_all(&mut logs);
+        for log in &logs {
+            assert_eq!(log.jobs()[&job].state, JobState::Ended(Outcome::Done { output }));
+        }
+        assert_eq!(logs[0].job_check(job, 10_600), StartCheck::Ended);
+    }
+
+    #[test]
+    fn a_worker_refuses_stale_jobs_gone_inputs_and_revoked_requesters() {
+        let mut logs = trio();
+        let [a, b, c] = [logs[0].me(), logs[1].me(), logs[2].me()];
+        let input = shelve(&mut logs[1], "x", 10_000);
+        let job = submit(&mut logs[1], Preset::ArchiveTarZst, input, a, 10_000);
+        sync_all(&mut logs);
+        let at = logs[0].jobs()[&job].submitted.wall_ms;
+        assert_eq!(logs[0].job_check(job, at + 59_999), StartCheck::Run(Permission::Ask));
+        assert_eq!(logs[0].job_check(job, at + 60_000), StartCheck::Refuse(RefuseCode::Stale));
+
+        // Its input taken off the shelf.
+        let gone = submit(&mut logs[1], Preset::ArchiveZip, input, a, 10_100);
+        logs[1].append_local(OpKind::ShelfRemove { item: input }, 10_101).unwrap();
+        sync_all(&mut logs);
+        assert_eq!(logs[0].job_check(gone, 10_200), StartCheck::Refuse(RefuseCode::InputGone));
+
+        // c asks a; then c is revoked: a refuses, and c's grant to b on c is void.
+        let input_c = shelve(&mut logs[2], "y", 10_300);
+        let from_c = submit(&mut logs[2], Preset::ArchiveZip, input_c, a, 10_301);
+        grant(&mut logs[2], b, TaskKind::Archive, true, 10_302);
+        let on_c = submit(&mut logs[1], Preset::ArchiveZip, input, c, 10_303);
+        sync_all(&mut logs);
+        assert!(logs[0].grants().contains(&(c, b, Capability::TasksRun(TaskKind::Archive))));
+        let cutoff = logs[0].ops_from(c).len() as u64;
+        logs[0].append_local(OpKind::DeviceRevoked { device: c, after_seq: cutoff }, 10_400).unwrap();
+        sync_all(&mut logs);
+        assert_eq!(logs[0].job_check(from_c, 10_500), StartCheck::Refuse(RefuseCode::NotMember));
+        assert!(logs[0].grants().is_empty());
+        // A job whose worker was revoked will never end.
+        assert_eq!(logs[1].jobs()[&on_c].state, JobState::Lost);
+    }
+
+    #[test]
+    fn job_requests_are_bounded() {
+        let (mut a, b) = pair();
+        let input = ShelfRef { device: a.me(), seq: 1, root: [0; 32] };
+        for ttl_ms in [0, crate::compute::MAX_JOB_TTL_MS + 1] {
+            let kind = OpKind::JobSubmit { preset: Preset::ArchiveZip, input, worker: b.me(), ttl_ms };
+            let op = Op::sign(&DeviceKey::for_test(1), 99, Timestamp::default(), kind);
+            assert!(!crate::limits::op_within_limits(&op));
+        }
+        let ok = OpKind::JobSubmit {
+            preset: Preset::ArchiveZip,
+            input,
+            worker: b.me(),
+            ttl_ms: crate::compute::MAX_JOB_TTL_MS,
+        };
+        assert!(a.append_local(ok, 2_000).is_ok());
+        let zero = OpKind::JobSubmit { preset: Preset::ArchiveZip, input, worker: b.me(), ttl_ms: 0 };
+        assert_eq!(a.append_local(zero, 2_001), Err(LocalError::TooLarge));
     }
 }
