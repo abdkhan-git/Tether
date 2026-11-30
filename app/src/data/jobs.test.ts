@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimate, imagePreset, isOpen, presetLabel, statusOf, taskLabel, TASKS, type JobView } from "./jobs";
+import { estimate, imagePreset, isOpen, missingTools, presetLabel, statusOf, taskLabel, TASKS, type JobView } from "./jobs";
 
 const job = (extra: Partial<JobView> = {}): JobView => ({
   id: "a:1",
@@ -30,7 +30,11 @@ describe("jobs", () => {
     expect(presetLabel("jpeg:1920")).toBe("JPEG, long edge 1920");
     expect(presetLabel("png")).toBe("PNG");
     expect(taskLabel("transcribe")).toBe("Transcription");
-    expect(TASKS.filter((t) => t.ready).map((t) => t.task)).toEqual(["archive", "images"]);
+    expect(TASKS.map((t) => t.task)).toEqual(["archive", "images", "video", "transcribe"]);
+    expect(presetLabel("mp4:1080p")).toBe("MP4, 1080p");
+    expect(presetLabel("srt")).toBe("subtitles (SRT)");
+    expect(missingTools("transcribe", [{ tool: "ffmpeg" }])).toEqual(["whisper"]);
+    expect(missingTools("archive", [])).toEqual([]);
   });
 
   it("takes progress from events while a job is open, and the list once it ends", () => {

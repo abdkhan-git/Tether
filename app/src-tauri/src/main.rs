@@ -654,6 +654,8 @@ fn main() {
             jobs::task_offer,
             jobs::grants,
             jobs::grant_set,
+            jobs::tool_find,
+            jobs::tool_pick,
             copy_here,
             palette_shortcut,
             scratchpad_shortcut,

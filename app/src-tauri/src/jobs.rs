@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::State;
-use tether_core::compute::{FailCode, JobRef, JobState, JobStatus, Outcome, Phase, Preset, RefuseCode, TaskKind};
+use tether_core::compute::{FailCode, JobRef, JobState, JobStatus, Outcome, Phase, Preset, RefuseCode, TaskKind, Tool};
 use tether_ipc as ipc;
 use tether_ipc::{JobAnswer, Reply, Request};
 
@@ -70,6 +70,17 @@ pub struct TasksView {
     /// This system has the job sandbox.
     pub supported: bool,
     pub offered: Vec<&'static str>,
+    /// External tools turned on here.
+    pub tools: Vec<ToolView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolView {
+    /// "ffmpeg" or "whisper".
+    pub tool: &'static str,
+    pub version: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -189,7 +200,15 @@ fn job_view(j: ipc::JobEntry) -> JobView {
 }
 
 fn tasks_view(t: ipc::Tasks) -> TasksView {
-    TasksView { supported: t.supported, offered: t.offered.iter().map(|t| t.name()).collect() }
+    TasksView {
+        supported: t.supported,
+        offered: t.offered.iter().map(|t| t.name()).collect(),
+        tools: t
+            .tools
+            .into_iter()
+            .map(|e| ToolView { tool: e.tool.name(), version: e.version, bytes: e.bytes })
+            .collect(),
+    }
 }
 
 // --- Commands ---
@@ -299,6 +318,64 @@ pub async fn grant_set(link: State<'_, Arc<Link>>, to: String, task: String, all
         Reply::Granted => Ok(()),
         r => Err(unexpected(r)),
     }
+}
+
+fn parse_tool(name: &str) -> Res<Tool> {
+    if name.len() > 32 {
+        return Err("that is not a tool".into());
+    }
+    Tool::from_name(name).ok_or_else(|| "that is not a tool".into())
+}
+
+async fn set_tool(link: &Link, tool: Tool, path: Option<String>, model: Option<String>) -> Res<TasksView> {
+    // Copying and checking a large program takes a while: its own connection.
+    match link.call_alone(Request::ToolSet { tool, path, model }).await? {
+        Reply::Tasks(t) => Ok(tasks_view(t)),
+        r => Err(unexpected(r)),
+    }
+}
+
+/// Turn on a tool the daemon finds by itself (ffmpeg on the PATH, or where
+/// winget put it).
+#[tauri::command]
+pub async fn tool_find(link: State<'_, Arc<Link>>, tool: String) -> Res<TasksView> {
+    set_tool(&link, parse_tool(&tool)?, None, None).await
+}
+
+/// Choose a tool's program (and, for whisper, its model) in the native dialog
+/// and turn it on. The page never sees a path: the dialog is opened here, and
+/// the paths go straight to the daemon. `None` if the user cancelled.
+#[tauri::command]
+pub async fn tool_pick(
+    link: State<'_, Arc<Link>>,
+    window: tauri::WebviewWindow,
+    tool: String,
+) -> Res<Option<TasksView>> {
+    let tool = parse_tool(&tool)?;
+    let title = match tool {
+        Tool::Ffmpeg => "Choose ffmpeg (ffmpeg.exe)",
+        Tool::Whisper => "Choose whisper.cpp's whisper-cli",
+    };
+    let program = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter("Programs", &["exe"])
+        .set_parent(&window)
+        .pick_file()
+        .await;
+    let Some(program) = program else { return Ok(None) };
+    let model = if tool == Tool::Whisper {
+        let model = rfd::AsyncFileDialog::new()
+            .set_title("Choose a whisper model (for example ggml-base.bin)")
+            .add_filter("Models", &["bin"])
+            .set_parent(&window)
+            .pick_file()
+            .await;
+        let Some(model) = model else { return Ok(None) };
+        Some(model.path().to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    set_tool(&link, tool, Some(program.path().to_string_lossy().into_owned()), model).await.map(Some)
 }
 
 #[cfg(test)]

@@ -39,6 +39,7 @@ impl Setup {
             read_dirs: std::slice::from_ref(&self.tools),
             env: &[],
             limits: Limits { memory_bytes: 1 << 30, time: Duration::from_secs(60), disk_bytes: 256 << 20 },
+            stderr_lines: false,
         };
         let mut lines = Vec::new();
         let report = sandbox::run(&spec, &mut |l| lines.push(l.to_string()), &AtomicBool::new(false)).unwrap();
@@ -98,6 +99,7 @@ fn bad_input_and_bad_arguments_exit_with_their_codes() {
         read_dirs: std::slice::from_ref(&s.tools),
         env: &[],
         limits: Limits { memory_bytes: 256 << 20, time: Duration::from_secs(30), disk_bytes: 1 << 20 },
+        stderr_lines: false,
     };
     let report = sandbox::run(&spec, &mut |_| {}, &AtomicBool::new(false)).unwrap();
     assert_eq!(report.ended, Ended::Exited(tether_job::EXIT_USAGE as u32));

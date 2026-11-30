@@ -756,10 +756,11 @@ Residual risk the user should know about: a member can put malware on the shelf;
   name and size.
 ```
 
-### Compute: run a job on another device (P3, F8; milestones 1 to 4)
+### Compute: run a job on another device (P3, F8; milestones 1 to 5)
 
 ```
-Feature: run a predefined job (archive, images; video and transcription later) on
+Feature: run a predefined job (archive, images, video with ffmpeg, transcription with
+  whisper.cpp) on
   another of your devices, chosen by a picker from Pulse data; inputs and outputs are
   shelf items. Signed Grant/JobSubmit/JobCancel/JobEnd operations (tether-core compute.rs,
   log.rs); the daemon's worker (jobs.rs) runs `tetherd job <preset>` in the OS sandbox
@@ -796,6 +797,16 @@ Mitigations:
     priority, no UI access, kill on close; created suspended and assigned before it
     runs), time and disk enforced by the daemon, only the job folder writable, minimal
     environment. Fail closed: no sandbox, nothing can be offered (macOS, Linux today).
+  - External tools (ffmpeg, whisper.cpp) are this device's user's choice (tool_find,
+    tool_pick: main window only; the dialog opens in Rust, the page never sees a path).
+    The program and the libraries beside it (and whisper's model) are copied into the
+    tools folder, each hashed (BLAKE3), and run once in the sandbox; every job hashes
+    them again and fails if one changed. Tether never bundles or downloads them.
+  - ffmpeg is locked down beyond the sandbox: inputs judged from their first bytes
+    (MP4/MOV, Matroska/WebM; for transcription also WAV, MP3, FLAC, Ogg), so a
+    playlist or an AVI never reaches it; the demuxer is forced to match;
+    -protocol_whitelist file, -nostdin, -n (never overwrite), -dn -sn; fixed names.
+    Results are checked (MP4/M4A; UTF-8 text at most 64 MB).
   - Inputs only from your devices, as verified shelf chunks; image types from first bytes,
     100 Mpx and 1 GiB decode limits; links never followed; results checked to be one file
     or folder and put on the shelf, where Drop's rules apply.
@@ -814,14 +825,21 @@ Test or invariant proving the main property: simulator compute model (a start on
   sandbox tests with controls (tether-os/tests/sandbox.rs; removing the AppContainer or
   the process limit fails them); daemon planner tests (interrupted, started once);
   jobs_e2e (not offered, denied, asked again after a grant is withdrawn, A cannot answer
-  B's prompt, cancel in under a second with the folder gone); the release app check
+  B's prompt, cancel in under a second with the folder gone); video_e2e with the real
+  tools (a 1080p clip converted to 720p with progress; a playlist named .mp4 and an AVI
+  refused as bad input; ffmpeg told to follow a playlist to a private file reads it
+  outside the sandbox and fails on it inside; synthesized speech transcribed); tool
+  hashes (a swapped or missing library refuses the job); the release app check
   (38 checks: commands refused from the other windows, bad arguments refused, the prompt
   answered by clicking).
 Residual risk the user should know about: while a job runs its input and output sit
   unencrypted in the job folder; "always allow" lets a compromised requester keep the
   worker busy within the limits; a decoder exploit still sees its own job's input; the
   first job after an install or update waits about 2 s while Windows checks the new
-  tool copy; macOS and Linux cannot run jobs until their sandboxes are built.
+  tool copy; ffmpeg and whisper.cpp are large third-party programs: a bug in one could
+  be exploited by a crafted input, and only the sandbox then stands between it and
+  the device (it would see the job's input and nothing else); macOS and Linux cannot
+  run jobs until their sandboxes are built.
 ```
 
 ## Threat model template (one per feature)

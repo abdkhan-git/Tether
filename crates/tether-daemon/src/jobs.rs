@@ -30,7 +30,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tether_core::compute::{
     choose, Candidate, Capability, Choice, Edge, FailCode, ImageFormat, JobInfo, JobRef, JobState, JobStatus, Need,
-    Outcome, Permission, Phase, Preset, RefuseCode, TaskKind, DEFAULT_JOB_TTL_MS, MAX_JOB_STATUSES,
+    Outcome, Permission, Phase, Preset, RefuseCode, TaskKind, Tool, DEFAULT_JOB_TTL_MS, MAX_JOB_STATUSES,
 };
 use tether_core::pulse::{Datagram, Liveness};
 use tether_core::shelf::{safe_name, safe_path, ShelfKind, ShelfRef};
@@ -81,6 +81,16 @@ struct Running {
 struct Saved {
     offers: BTreeSet<TaskKind>,
     started: BTreeSet<JobRef>,
+    /// External tools turned on here (milestone 5).
+    tools: crate::tools::Tools,
+}
+
+/// What milestones 3 and 4 saved, before tools: still read, so the jobs
+/// started then are not forgotten on upgrade (they must never run twice).
+#[derive(Debug, Default, Deserialize)]
+struct SavedV1 {
+    offers: BTreeSet<TaskKind>,
+    started: BTreeSet<JobRef>,
 }
 
 #[derive(Default)]
@@ -100,6 +110,8 @@ pub struct JobsState {
     pub container: String,
     /// The tool's copy, once made this run.
     tool: Option<PathBuf>,
+    /// External tools turned on here (ffmpeg, whisper).
+    tools: crate::tools::Tools,
 }
 
 /// The sandbox name for a profile: letters and digits only, dot-separated.
@@ -135,7 +147,8 @@ fn disk_for(task: TaskKind, input: u64) -> u64 {
         TaskKind::Archive => input.saturating_add(input / 100).saturating_add(64 * MIB),
         TaskKind::Images => 2 << 30,
         TaskKind::Video => input.saturating_mul(2).min(40_000_000_000),
-        TaskKind::Transcribe => 64 * MIB,
+        // The 16 kHz WAV (about 115 MB an hour; 4 h at most) and the transcript.
+        TaskKind::Transcribe => 600 * MIB,
     };
     input.saturating_add(output).saturating_add(16 * MIB)
 }
@@ -176,7 +189,13 @@ fn output_name(input: &str, kind: ShelfKind, preset: Preset, folder: bool) -> St
                 format!("{stem} ({label}).{ext}")
             }
         }
-        other => format!("{stem} ({other:?})"),
+        Preset::VideoH264_1080p => format!("{stem} (1080p).mp4"),
+        Preset::VideoH264_720p => format!("{stem} (720p).mp4"),
+        Preset::VideoH265 => format!("{stem} (H.265).mp4"),
+        Preset::VideoAudioM4a => format!("{stem}.m4a"),
+        Preset::TranscribeText => format!("{stem}.txt"),
+        Preset::TranscribeSrt => format!("{stem}.srt"),
+        Preset::TranscribeVtt => format!("{stem}.vtt"),
     };
     safe_name(&name)
 }
@@ -218,10 +237,15 @@ struct Plan {
 impl Ctx {
     /// Load what was saved; unreadable means nothing offered and nothing started.
     pub fn load_jobs(&self, bytes: &[u8]) {
-        if let Ok(saved) = postcard::from_bytes::<Saved>(bytes) {
+        let saved = postcard::from_bytes::<Saved>(bytes).ok().or_else(|| {
+            let old = postcard::from_bytes::<SavedV1>(bytes).ok()?;
+            Some(Saved { offers: old.offers, started: old.started, tools: Default::default() })
+        });
+        if let Some(saved) = saved {
             let mut s = self.lock();
             s.jobs.offers = saved.offers;
             s.jobs.started = saved.started;
+            s.jobs.tools = saved.tools;
         }
     }
 
@@ -240,7 +264,8 @@ impl Ctx {
     }
 
     fn save_jobs(s: &mut State) {
-        let saved = Saved { offers: s.jobs.offers.clone(), started: s.jobs.started.clone() };
+        let saved =
+            Saved { offers: s.jobs.offers.clone(), started: s.jobs.started.clone(), tools: s.jobs.tools.clone() };
         let bytes = postcard::to_stdvec(&saved).unwrap_or_default();
         Ctx::save_jobs_bytes(s, &bytes);
     }
@@ -257,7 +282,49 @@ impl Ctx {
     }
 
     pub fn tasks(&self) -> Tasks {
-        Tasks { supported: sandbox::supported(), offered: self.offers() }
+        let tools = self
+            .lock()
+            .jobs
+            .tools
+            .iter()
+            .map(|(tool, info)| tether_ipc::ToolEntry { tool: *tool, version: info.version.clone(), bytes: info.bytes })
+            .collect();
+        Tasks { supported: sandbox::supported(), offered: self.offers(), tools }
+    }
+
+    /// Turn on an external tool (see `tools::install`). Blocking: it copies
+    /// and hashes the program, and runs it once in the sandbox. Only this
+    /// device's user asks (the local control channel).
+    pub fn tool_set(&self, tool: Tool, path: Option<&str>, model: Option<&str>) -> Result<Tasks> {
+        if !sandbox::supported() {
+            bail!("this system cannot run jobs safely yet (no job sandbox here)");
+        }
+        let local = |p: &str| -> Result<PathBuf> {
+            let path = PathBuf::from(p);
+            if p.len() > 32 << 10 || !path.is_absolute() {
+                bail!("give the full path of the file");
+            }
+            Ok(path)
+        };
+        let program = match path {
+            Some(p) => local(p)?,
+            None => crate::tools::find(tool)
+                .ok_or_else(|| anyhow!("{} was not found on this computer; give its path", tool.name()))?,
+        };
+        let model = model.map(local).transpose()?;
+        let (dirs, container) = {
+            let s = self.lock();
+            (s.jobs.dirs.clone().ok_or_else(|| anyhow!("no job folder on this device"))?, s.jobs.container.clone())
+        };
+        let info = crate::tools::install(tool, &program, model.as_deref(), &dirs.tools, &dirs.work, &container)?;
+        info!(tool = tool.name(), version = %info.version, files = info.files.len(), bytes = info.bytes, "turned a tool on");
+        {
+            let mut s = self.lock();
+            s.jobs.tools.insert(tool, info);
+            Self::save_jobs(&mut s);
+        }
+        self.jobs_changed();
+        Ok(self.tasks())
     }
 
     /// Offer a job type here, or stop. Only this device's user can (the local
@@ -266,8 +333,11 @@ impl Ctx {
         if offered && !sandbox::supported() {
             bail!("this system cannot run jobs safely yet (no job sandbox here)");
         }
-        if offered && matches!(task, TaskKind::Video | TaskKind::Transcribe) {
-            bail!("video and transcription need their tools, which come in a later version");
+        if offered {
+            let s = self.lock();
+            if let Some(missing) = task.tools().iter().find(|t| !s.jobs.tools.contains_key(t)) {
+                bail!("{} jobs need {}: turn it on first", task.name(), missing.name());
+            }
         }
         {
             let mut s = self.lock();
@@ -824,14 +894,10 @@ async fn execute(ctx: &Ctx, info: &JobInfo, cancel: &Arc<AtomicBool>) -> Outcome
     let folder = job_folder(&dirs.work, job);
     let prepared = {
         let (c, folder, item) = (ctx.clone(), folder.clone(), item.clone());
-        tokio::task::spawn_blocking(move || -> Result<PathBuf> {
-            prepare(&c, &folder, &item)?;
-            c.job_tool()
-        })
-        .await
+        tokio::task::spawn_blocking(move || prepare(&c, &folder, &item)).await
     };
-    let tool = match prepared {
-        Ok(Ok(tool)) => tool,
+    match prepared {
+        Ok(Ok(())) => {}
         Ok(Err(e)) => {
             warn!(error = %e, "could not prepare a job");
             return Outcome::Failed(FailCode::InputUnavailable);
@@ -846,54 +912,78 @@ async fn execute(ctx: &Ctx, info: &JobInfo, cancel: &Arc<AtomicBool>) -> Outcome
         return Outcome::Cancelled;
     }
 
-    let prepared_at = Instant::now();
-    // Run it in the sandbox.
-    ctx.set_job_phase(job, Phase::Running, 0);
-    let Some(args) = info.preset.job_args() else {
-        return Outcome::Failed(FailCode::ToolFailed); // an external tool's job: not built yet
+    // What to run: Tether's own program, or the tools the job type needs
+    // (each checked unchanged), on an input whose type is judged first.
+    let steps = {
+        let (c, folder, preset) = (ctx.clone(), folder.clone(), info.preset);
+        tokio::task::spawn_blocking(move || plan_steps(&c, preset, &folder)).await
     };
-    let mut argv = vec!["job".to_string()];
-    argv.extend(args.into_iter().map(String::from));
-    let container = ctx.lock().jobs.container.clone();
-    let report = {
-        let (c, cancel, folder, tools) = (ctx.clone(), cancel.clone(), folder.clone(), dirs.tools.clone());
-        tokio::task::spawn_blocking(move || {
-            let spec = Spec {
-                container: &container,
-                program: &tool,
-                args: &argv,
-                work_dir: &folder,
-                read_dirs: std::slice::from_ref(&tools),
-                env: &[],
-                limits: Limits { memory_bytes: limits.memory, time: limits.time, disk_bytes: disk },
-            };
-            let mut on_line = |line: &str| {
-                if let Some(p) = parse_progress(line) {
-                    c.set_job_phase(job, Phase::Running, p);
-                }
-            };
-            sandbox::run(&spec, &mut on_line, &cancel)
-        })
-        .await
-    };
-    info!(seq = job.seq, ran_ms = prepared_at.elapsed().as_millis() as u64, "the job sandbox finished");
-    let report = match report {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            warn!(error = %e, "the job sandbox did not start");
-            return Outcome::Failed(FailCode::ToolFailed);
-        }
+    let steps = match steps {
+        Ok(Ok(steps)) => steps,
+        Ok(Err(outcome)) => return outcome,
         Err(e) => {
-            warn!(error = %e, "the job sandbox did not start");
+            warn!(error = %e, "could not plan a job");
             return Outcome::Failed(FailCode::ToolFailed);
         }
     };
-    if let Some(outcome) = ended_outcome(report.ended) {
-        if outcome != Outcome::Cancelled {
-            let stderr = String::from_utf8_lossy(&report.stderr_tail);
-            warn!(?outcome, stderr = %stderr.trim(), "a job failed");
+
+    // Run them in the sandbox, one after another, in the job folder.
+    let container = ctx.lock().jobs.container.clone();
+    ctx.set_job_phase(job, Phase::Running, 0);
+    for step in steps {
+        if cancel.load(Ordering::Relaxed) {
+            return Outcome::Cancelled;
         }
-        return outcome;
+        let started_at = Instant::now();
+        let report = {
+            let (c, cancel, folder, tools, container) =
+                (ctx.clone(), cancel.clone(), folder.clone(), dirs.tools.clone(), container.clone());
+            tokio::task::spawn_blocking(move || {
+                let spec = Spec {
+                    container: &container,
+                    program: &step.program,
+                    args: &step.args,
+                    work_dir: &folder,
+                    read_dirs: std::slice::from_ref(&tools),
+                    env: &[],
+                    limits: Limits { memory_bytes: limits.memory, time: limits.time, disk_bytes: disk },
+                    stderr_lines: step.reader != Reader::Own,
+                };
+                let mut ffmpeg = crate::tools::FfmpegProgress::default();
+                let mut on_line = |line: &str| {
+                    let p = match step.reader {
+                        Reader::Own => parse_progress(line),
+                        Reader::Ffmpeg => ffmpeg.line(line),
+                        Reader::Whisper => crate::tools::whisper_progress(line),
+                    };
+                    if let Some(p) = p {
+                        let share = u32::from(step.to - step.from) * u32::from(p) / 1000;
+                        c.set_job_phase(job, Phase::Running, step.from + share as u16);
+                    }
+                };
+                sandbox::run(&spec, &mut on_line, &cancel)
+            })
+            .await
+        };
+        info!(seq = job.seq, ran_ms = started_at.elapsed().as_millis() as u64, "a job step finished");
+        let report = match report {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                warn!(error = %e, "the job sandbox did not start");
+                return Outcome::Failed(FailCode::ToolFailed);
+            }
+            Err(e) => {
+                warn!(error = %e, "the job sandbox did not start");
+                return Outcome::Failed(FailCode::ToolFailed);
+            }
+        };
+        if let Some(outcome) = ended_outcome(report.ended) {
+            if outcome != Outcome::Cancelled {
+                let stderr = String::from_utf8_lossy(&report.stderr_tail);
+                warn!(?outcome, stderr = %stderr.trim(), "a job failed");
+            }
+            return outcome;
+        }
     }
 
     // Put the result on the shelf.
@@ -903,6 +993,9 @@ async fn execute(ctx: &Ctx, info: &JobInfo, cancel: &Arc<AtomicBool>) -> Outcome
         let preset = info.preset;
         tokio::task::spawn_blocking(move || -> Result<(ShelfRef, Op)> {
             let (from, is_dir) = find_output(&folder)?;
+            if !is_dir {
+                crate::tools::check_output(preset, &from)?;
+            }
             let name = output_name(&item.name, item.kind, preset, is_dir);
             let named = folder.join("result").join(&name);
             std::fs::create_dir_all(folder.join("result"))?;
@@ -926,6 +1019,96 @@ async fn execute(ctx: &Ctx, info: &JobInfo, cancel: &Arc<AtomicBool>) -> Outcome
             warn!(error = %e, "could not put a job's result on the shelf");
             Outcome::Failed(FailCode::BadOutput)
         }
+    }
+}
+
+/// How a step reports progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// `tetherd job`: "progress <per mille>".
+    Own,
+    Ffmpeg,
+    Whisper,
+}
+
+/// One program run in the sandbox, and its share of the progress bar.
+struct Step {
+    program: PathBuf,
+    args: Vec<String>,
+    reader: Reader,
+    from: u16,
+    to: u16,
+}
+
+/// What a job runs. For video and transcription, each tool must be turned on
+/// and unchanged, and the input must be a media file of a type the job takes
+/// (judged from its first bytes); otherwise the job ends here. Blocking.
+fn plan_steps(ctx: &Ctx, preset: Preset, folder: &Path) -> Result<Vec<Step>, Outcome> {
+    let task = preset.task();
+    if let Some(args) = preset.job_args() {
+        let program = ctx.job_tool().map_err(|e| {
+            warn!(error = %e, "could not copy the job program");
+            Outcome::Failed(FailCode::ToolFailed)
+        })?;
+        let mut argv = vec!["job".to_string()];
+        argv.extend(args.into_iter().map(String::from));
+        return Ok(vec![Step { program, args: argv, reader: Reader::Own, from: 0, to: 1000 }]);
+    }
+    let (tools, dirs) = {
+        let s = ctx.lock();
+        (s.jobs.tools.clone(), s.jobs.dirs.clone().ok_or(Outcome::Failed(FailCode::ToolFailed))?)
+    };
+    let mut programs = BTreeMap::new();
+    for tool in task.tools() {
+        let info = tools.get(tool).ok_or_else(|| {
+            warn!(tool = tool.name(), "a job needs a tool that is not turned on");
+            Outcome::Failed(FailCode::ToolFailed)
+        })?;
+        let program = crate::tools::verify(&dirs.tools, *tool, info).map_err(|e| {
+            warn!(error = %e, "a job's tool failed its check");
+            Outcome::Failed(FailCode::ToolFailed)
+        })?;
+        programs.insert(*tool, program);
+    }
+    let mut head = [0u8; 16];
+    let n = std::fs::File::open(folder.join("input"))
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .map_err(|_| Outcome::Failed(FailCode::BadInput))?; // a folder, for one
+    let media = crate::tools::sniff_media(&head[..n]).ok_or(Outcome::Failed(FailCode::BadInput))?;
+    let ffmpeg = programs[&Tool::Ffmpeg].clone();
+    match task {
+        TaskKind::Video => {
+            if !media.is_video_container() {
+                return Err(Outcome::Failed(FailCode::BadInput));
+            }
+            let args = crate::tools::ffmpeg_video(preset, media).ok_or(Outcome::Failed(FailCode::ToolFailed))?;
+            Ok(vec![Step { program: ffmpeg, args, reader: Reader::Ffmpeg, from: 0, to: 1000 }])
+        }
+        TaskKind::Transcribe => {
+            let info = &tools[&Tool::Whisper];
+            let model = info.model.as_ref().ok_or(Outcome::Failed(FailCode::ToolFailed))?;
+            let model = crate::tools::tool_dir(&dirs.tools, Tool::Whisper).join(model);
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16) as u16);
+            let whisper =
+                crate::tools::whisper(preset, &model, threads).ok_or(Outcome::Failed(FailCode::ToolFailed))?;
+            Ok(vec![
+                Step {
+                    program: ffmpeg,
+                    args: crate::tools::ffmpeg_for_whisper(media),
+                    reader: Reader::Ffmpeg,
+                    from: 0,
+                    to: 250,
+                },
+                Step {
+                    program: programs[&Tool::Whisper].clone(),
+                    args: whisper,
+                    reader: Reader::Whisper,
+                    from: 250,
+                    to: 1000,
+                },
+            ])
+        }
+        _ => Err(Outcome::Failed(FailCode::ToolFailed)),
     }
 }
 
@@ -1046,6 +1229,22 @@ mod tests {
         let asked = peer.append_local(submit, now + 1).unwrap();
         assert_eq!(ctx.apply(vec![added, asked.clone()]).applied, 2);
         JobRef { device: asked.device, seq: asked.seq }
+    }
+
+    #[test]
+    fn jobs_saved_before_tools_existed_still_load() {
+        #[derive(Serialize)]
+        struct Old {
+            offers: BTreeSet<TaskKind>,
+            started: BTreeSet<JobRef>,
+        }
+        let job = JobRef { device: tether_core::DeviceKey::for_test(2).id(), seq: 7 };
+        let old = Old { offers: BTreeSet::from([TaskKind::Archive]), started: BTreeSet::from([job]) };
+        let (ctx, _) = ctx();
+        ctx.load_jobs(&postcard::to_stdvec(&old).unwrap());
+        let s = ctx.lock();
+        assert!(s.jobs.started.contains(&job), "a job started before the upgrade must not run again");
+        assert!(s.jobs.offers.contains(&TaskKind::Archive) && s.jobs.tools.is_empty());
     }
 
     #[test]

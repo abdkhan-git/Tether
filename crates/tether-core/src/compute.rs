@@ -80,6 +80,42 @@ impl TaskKind {
     }
 }
 
+/// An external program a job type needs, which the worker's user chooses.
+/// Tether never bundles these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Tool {
+    Ffmpeg,
+    /// whisper.cpp's `whisper-cli`, with a speech model.
+    Whisper,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 2] = [Tool::Ffmpeg, Tool::Whisper];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Ffmpeg => "ffmpeg",
+            Tool::Whisper => "whisper",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Tool> {
+        let name = name.trim().to_ascii_lowercase();
+        Tool::ALL.into_iter().find(|t| t.name() == name)
+    }
+}
+
+impl TaskKind {
+    /// The external programs this job type needs (none for Tether's own).
+    pub fn tools(self) -> &'static [Tool] {
+        match self {
+            TaskKind::Archive | TaskKind::Images => &[],
+            TaskKind::Video => &[Tool::Ffmpeg],
+            TaskKind::Transcribe => &[Tool::Ffmpeg, Tool::Whisper],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ImageFormat {
     Jpeg,

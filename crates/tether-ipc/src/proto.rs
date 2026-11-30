@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
-use tether_core::compute::{Choice, JobRef, JobState, JobStatus, Outcome, Preset, TaskKind};
+use tether_core::compute::{Choice, JobRef, JobState, JobStatus, Outcome, Preset, TaskKind, Tool};
 use tether_core::content::HoldReason;
 use tether_core::notes::{Span, TextChange};
 use tether_core::pulse::{Health, Liveness};
@@ -14,7 +14,7 @@ use tether_core::shelf::ShelfKind;
 use tether_core::{Delta, DeviceId, NoteRef, NoteRevision, Timestamp};
 
 /// Bumped on any change to the messages below; both ends must match.
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 /// Largest request a client may send (a paste that fills a note: 256 KiB of text).
 pub const MAX_REQUEST_BYTES: usize = 320 << 10;
 /// Largest reply or event the daemon sends (one clipboard item can be 1 MiB).
@@ -206,6 +206,15 @@ pub enum Request {
         task: TaskKind,
         offered: bool,
     },
+    /// Turn on an external tool: copy the program at `path` (or, without one,
+    /// the one found on this computer) and, for whisper, the `model` file into
+    /// Tether's tools folder, and check it runs in the job sandbox. Paths are
+    /// on this computer; only this device's user sends this.
+    ToolSet {
+        tool: Tool,
+        path: Option<String>,
+        model: Option<String>,
+    },
     /// Every "always allow" in force: (device it is over, device given it, job type).
     Grants,
     /// Let `to` run `task` here without asking, or take that back.
@@ -253,6 +262,17 @@ pub struct Tasks {
     /// This system has the job sandbox; without it, nothing can be offered.
     pub supported: bool,
     pub offered: Vec<TaskKind>,
+    /// External tools turned on here (video and transcription need them).
+    pub tools: Vec<ToolEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolEntry {
+    pub tool: Tool,
+    /// What it says it is (its first line of output), shown to the user.
+    pub version: String,
+    /// Its copy, libraries and model included.
+    pub bytes: u64,
 }
 
 /// An editor window, for as long as it has a note open: random, so that the

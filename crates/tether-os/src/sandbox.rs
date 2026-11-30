@@ -58,6 +58,9 @@ pub struct Spec<'a> {
     /// Extra environment variables, on top of the minimum the OS needs.
     pub env: &'a [(&'a str, String)],
     pub limits: Limits,
+    /// Also hand lines of standard error to `on_line` (some tools report
+    /// progress there). They are kept in the report's tail either way.
+    pub stderr_lines: bool,
 }
 
 /// Why the sandbox stopped a program.

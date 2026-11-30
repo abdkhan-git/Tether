@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { errorText } from "@/data/daemon";
-import { estimate, imagePreset, isOpen, phaseLabel, presetLabel, statusOf, taskLabel, TASKS, useJobs, type Answer, type JobChoice, type JobView } from "@/data/jobs";
+import { estimate, imagePreset, isOpen, missingTools, phaseLabel, presetLabel, statusOf, taskLabel, TASKS, useJobs, type Answer, type JobChoice, type JobView } from "@/data/jobs";
 import type { ShelfItem } from "@/data/shelf";
 import { useTether } from "@/data/store";
 import type { Device } from "@/data/types";
@@ -37,20 +37,23 @@ function useNames(): (id: string) => string {
 
 type ImageFormat = "jpeg" | "png" | "webp";
 type ImageEdge = "1920" | "3840" | "0";
+type TaskName = "archive" | "images" | "video" | "transcribe";
 
 /** Ask a device to run a job on a shelf item: job type, preset, then the device. */
 export function RunSheet({ item, onClose }: { item: ShelfItem | null; onClose: () => void }) {
   const { backend } = useJobs();
   const { toast } = useTether();
   const name = useNames();
-  const [task, setTask] = useState<"archive" | "images">("archive");
+  const [task, setTask] = useState<TaskName>("archive");
   const [archive, setArchive] = useState<"zip" | "tar.zst">("zip");
   const [format, setFormat] = useState<ImageFormat>("jpeg");
   const [edge, setEdge] = useState<ImageEdge>("1920");
+  const [video, setVideo] = useState<"mp4:1080p" | "mp4:720p" | "h265" | "m4a">("mp4:1080p");
+  const [transcript, setTranscript] = useState<"text" | "srt" | "vtt">("text");
   const [choices, setChoices] = useState<JobChoice[] | null>(null);
   const [worker, setWorker] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const preset = task === "archive" ? archive : imagePreset(format, edge);
+  const preset = { archive, images: imagePreset(format, edge), video, transcribe: transcript }[task];
 
   useEffect(() => {
     if (!item) return;
@@ -93,16 +96,19 @@ export function RunSheet({ item, onClose }: { item: ShelfItem | null; onClose: (
             On <span className="text-foreground">{item.name}</span> · {bytes(item.size)}
           </p>
           <div className="flex flex-col gap-3">
-            <Segmented label="Job type" value={task} onChange={setTask} options={TASKS.filter((t) => t.ready).map((t) => ({ value: t.task as "archive" | "images", label: t.verb }))} />
-            {task === "archive" ? (
-              <Segmented label="Archive format" value={archive} onChange={setArchive} options={[{ value: "zip", label: "ZIP" }, { value: "tar.zst", label: "tar.zst" }]} />
-            ) : (
+            <Segmented label="Job type" value={task} onChange={setTask} options={TASKS.map((t) => ({ value: t.task as TaskName, label: t.verb }))} />
+            {task === "archive" && <Segmented label="Archive format" value={archive} onChange={setArchive} options={[{ value: "zip", label: "ZIP" }, { value: "tar.zst", label: "tar.zst" }]} />}
+            {task === "images" && (
               <div className="flex flex-wrap gap-3">
                 <Segmented label="Image format" value={format} onChange={setFormat} options={[{ value: "jpeg", label: "JPEG" }, { value: "png", label: "PNG" }, { value: "webp", label: "WebP" }]} />
                 <Segmented label="Size" value={edge} onChange={setEdge} options={[{ value: "1920", label: "1920" }, { value: "3840", label: "3840" }, { value: "0", label: "Original" }]} />
               </div>
             )}
-            <p className="text-xs text-subtle">Video and transcription come in a later version.</p>
+            {task === "video" && (
+              <Segmented label="Video preset" value={video} onChange={setVideo} options={[{ value: "mp4:1080p", label: "MP4 1080p" }, { value: "mp4:720p", label: "MP4 720p" }, { value: "h265", label: "H.265" }, { value: "m4a", label: "Audio" }]} />
+            )}
+            {task === "transcribe" && <Segmented label="Transcript format" value={transcript} onChange={setTranscript} options={[{ value: "text", label: "Text" }, { value: "srt", label: "SRT" }, { value: "vtt", label: "WebVTT" }]} />}
+            {(task === "video" || task === "transcribe") && <p className="text-xs text-subtle">Takes MP4, MOV, MKV or WebM{task === "transcribe" ? ", or WAV, MP3, FLAC and Ogg audio" : ""}.</p>}
           </div>
 
           <div>
@@ -355,15 +361,42 @@ export function ComputeOnCard({ d }: { d: Device }) {
         <p className="mt-2 text-xs text-muted-foreground">This system cannot run jobs safely yet.</p>
       ) : (
         <ul className="mt-2 flex flex-col gap-2">
-          {TASKS.map((t) => (
-            <li key={t.task} className="flex items-center justify-between gap-3">
-              <span className={cn("text-xs", t.ready ? "text-muted-foreground" : "text-subtle")}>
-                {t.label}
-                {!t.ready && " · later"}
-              </span>
-              <Switch label={`Offer ${t.label.toLowerCase()} jobs`} checked={tasks.offered.includes(t.task)} disabled={busy || !t.ready} onChange={(on) => void act(() => backend.offer(t.task, on))} />
-            </li>
-          ))}
+          {TASKS.map((t) => {
+            const missing = missingTools(t.task, tasks.tools);
+            return (
+              <li key={t.task} className="flex items-center justify-between gap-3">
+                <span className={cn("text-xs", missing.length ? "text-subtle" : "text-muted-foreground")}>
+                  {t.label}
+                  {missing.length > 0 && ` · needs ${missing.join(" and ")}`}
+                </span>
+                <Switch label={`Offer ${t.label.toLowerCase()} jobs`} checked={tasks.offered.includes(t.task)} disabled={busy || missing.length > 0} onChange={(on) => void act(() => backend.offer(t.task, on))} />
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {tasks.supported && (
+        <ul className="mt-3 flex flex-col gap-1.5">
+          {(["ffmpeg", "whisper"] as const).map((tool) => {
+            const have = tasks.tools.find((x) => x.tool === tool);
+            return (
+              <li key={tool} className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate" title={have?.version}>
+                  {tool === "ffmpeg" ? "ffmpeg" : "whisper.cpp"}: {have ? `${have.version.split(" ").slice(0, 3).join(" ")} · ${bytes(have.bytes)}` : "not turned on"}
+                </span>
+                <span className="flex shrink-0 gap-1">
+                  {tool === "ffmpeg" && (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(() => backend.toolFind(tool))}>
+                      Find it
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(() => backend.toolPick(tool))}>
+                    {have ? "Change…" : "Choose…"}
+                  </Button>
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
       {mine.length > 0 && (

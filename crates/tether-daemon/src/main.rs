@@ -20,6 +20,7 @@ mod pulse;
 mod shelf;
 mod store;
 mod tls;
+mod tools;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -174,7 +175,7 @@ async fn daemon() -> Result<()> {
     if let Some(saved) = jobs_saved {
         ctx.load_jobs(&saved);
     }
-    let job_dirs = job_dirs(&args)?;
+    let (job_dirs, _alive) = job_dirs(&args)?;
     {
         let mut s = ctx.lock();
         s.jobs.dirs = Some(job_dirs.clone());
@@ -263,8 +264,9 @@ async fn daemon() -> Result<()> {
     endpoint.close(0u32.into(), b"shutdown");
     endpoint.wait_idle().await;
     let _ = std::fs::remove_dir_all(&job_dirs.work); // inputs and outputs of jobs never left behind
-    if args.ephemeral {
-        let _ = std::fs::remove_dir_all(&job_dirs.tools);
+    if let (true, Some(base)) = (args.ephemeral, job_dirs.tools.parent()) {
+        drop(_alive); // let go of the marker, then the whole folder goes
+        let _ = std::fs::remove_dir_all(base);
     }
     Ok(())
 }
@@ -272,18 +274,81 @@ async fn daemon() -> Result<()> {
 /// Where Compute keeps its tool and runs jobs: beside the database, or for an
 /// ephemeral daemon in a private temporary folder. The jobs folder is emptied
 /// at start: a crash may have left a job's input in it, unencrypted.
-fn job_dirs(args: &Args) -> Result<jobs::JobDirs> {
-    let base = if args.ephemeral {
+fn job_dirs(args: &Args) -> Result<(jobs::JobDirs, Option<std::fs::File>)> {
+    let (base, alive) = if args.ephemeral {
+        let temp = std::env::temp_dir();
+        sweep_ephemeral(&temp);
         let random = getrandom::u64().unwrap_or(0);
-        std::env::temp_dir().join(format!("tether-{}-{random:016x}", args.profile))
+        let base = temp.join(format!("tether-{}-{random:016x}", args.profile));
+        std::fs::create_dir_all(&base).with_context(|| format!("creating {}", base.display()))?;
+        (base.clone(), Some(hold_alive(&base.join(ALIVE))?))
     } else {
-        data_dir(&args.profile)?
+        (data_dir(&args.profile)?, None)
     };
     let dirs = jobs::JobDirs { tools: base.join("tools"), work: base.join("jobs") };
     let _ = std::fs::remove_dir_all(&dirs.work);
     std::fs::create_dir_all(&dirs.work).with_context(|| format!("creating {}", dirs.work.display()))?;
     std::fs::create_dir_all(&dirs.tools).with_context(|| format!("creating {}", dirs.tools.display()))?;
-    Ok(dirs)
+    Ok((dirs, alive))
+}
+
+/// An ephemeral daemon's marker: held open for its whole life, so that no
+/// other daemon can delete it (and its folder) while it runs.
+const ALIVE: &str = "alive";
+
+#[cfg(windows)]
+fn hold_alive(path: &std::path::Path) -> Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // No sharing: while this handle is open, nobody can delete the file.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .share_mode(0)
+        .open(path)
+        .context("marking the folder in use")
+}
+
+#[cfg(not(windows))]
+fn hold_alive(path: &std::path::Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path).context("marking the folder in use")
+}
+
+/// Ephemeral daemons that were killed (tests do that) leave their folder in
+/// %TEMP%, with a copy of each tool (ffmpeg alone is over 200 MB). Remove
+/// those nobody uses: on Windows, one whose marker can be deleted (a running
+/// daemon holds its own); elsewhere, where an open file does not stop that,
+/// one untouched for a day. Only folders named as an ephemeral daemon names
+/// them: `tether-<profile>-<16 hex digits>`.
+fn sweep_ephemeral(temp: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(temp) else { return };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = name.starts_with("tether-")
+            && name
+                .rsplit_once('-')
+                .is_some_and(|(_, tail)| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_hexdigit()));
+        let path = entry.path();
+        if !ours || !path.is_dir() || path.symlink_metadata().map_or(true, |m| m.file_type().is_symlink()) {
+            continue;
+        }
+        let age = path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+        let marker = path.join(ALIVE);
+        let unused = if cfg!(windows) && marker.exists() {
+            std::fs::remove_file(&marker).is_ok() // fails while its daemon holds it
+        } else if cfg!(windows) {
+            age > std::time::Duration::from_secs(3600) // from before markers, or being set up
+        } else {
+            age > std::time::Duration::from_secs(24 * 3600)
+        };
+        if unused && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        info!(folders = removed, "removed folders left by ephemeral daemons that were stopped");
+    }
 }
 
 /// A local copy: record it (unless it must stay local) and push it to peers.

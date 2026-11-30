@@ -59,6 +59,8 @@ const COMMANDS: &[&str] = &[
     "task_offer",
     "grants",
     "grant_set",
+    "tool_find",
+    "tool_pick",
 ];
 
 fn main() {

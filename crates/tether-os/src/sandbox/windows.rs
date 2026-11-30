@@ -379,16 +379,33 @@ fn read_lines(pipe: OwnedHandle, tx: SyncSender<String>) -> JoinHandle<()> {
 }
 
 /// Keep the last bytes of the child's standard error.
-fn read_tail(pipe: OwnedHandle) -> JoinHandle<Vec<u8>> {
+/// With `lines`, each line is also handed on, bounded like standard output's
+/// (some tools report progress there). A line ends at `\n` or `\r`.
+fn read_tail(pipe: OwnedHandle, lines: Option<SyncSender<String>>) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut file = File::from(pipe);
         let mut tail: Vec<u8> = Vec::new();
+        let mut line: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 8192];
         while let Ok(n @ 1..) = file.read(&mut chunk) {
             tail.extend_from_slice(&chunk[..n]);
             if tail.len() > MAX_STDERR_BYTES {
                 tail.drain(..tail.len() - MAX_STDERR_BYTES);
             }
+            let Some(tx) = &lines else { continue };
+            for &b in &chunk[..n] {
+                if b == b'\n' || b == b'\r' {
+                    if !line.is_empty() && tx.send(bounded_line(&line)).is_err() {
+                        return tail;
+                    }
+                    line.clear();
+                } else if line.len() < MAX_LINE_BYTES {
+                    line.push(b);
+                }
+            }
+        }
+        if let (Some(tx), false) = (&lines, line.is_empty()) {
+            let _ = tx.send(bounded_line(&line));
         }
         tail
     })
@@ -493,8 +510,8 @@ pub(super) fn run(spec: &Spec, on_line: &mut dyn FnMut(&str), cancel: &AtomicBoo
     drop(thread);
 
     let (tx, rx): (SyncSender<String>, Receiver<String>) = sync_channel(256);
+    let stderr = read_tail(err_r, spec.stderr_lines.then(|| tx.clone()));
     let lines = read_lines(out_r, tx);
-    let stderr = read_tail(err_r);
     let started = Instant::now();
     let mut last_disk = started;
     let mut killed: Option<Kill> = None;

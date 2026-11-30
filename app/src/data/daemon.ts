@@ -187,6 +187,15 @@ export interface TasksView {
   /** This system has the job sandbox. */
   supported: boolean;
   offered: string[];
+  /** External tools turned on here (video and transcription need them). */
+  tools: ToolView[];
+}
+
+export interface ToolView {
+  /** "ffmpeg" or "whisper". */
+  tool: string;
+  version: string;
+  bytes: number;
 }
 
 /** "always allow": `to` may run `task` on `on` without asking. */
@@ -282,6 +291,9 @@ export const daemon = {
   taskOffer: (task: string, offered: boolean) => invoke<TasksView>("task_offer", { task, offered }),
   grants: () => invoke<GrantView[]>("grants"),
   grantSet: (to: string, task: string, allowed: boolean) => invoke<void>("grant_set", { to, task, allowed }),
+  toolFind: (tool: string) => invoke<TasksView>("tool_find", { tool }),
+  /** Opens the native file dialog (in Rust); null if cancelled. */
+  toolPick: (tool: string) => invoke<TasksView | null>("tool_pick", { tool }),
   onEvent: (f: (e: DaemonEvent) => void): Promise<UnlistenFn> => listen<DaemonEvent>("tether://event", (e) => f(e.payload)),
   onLink: (f: (s: LinkState) => void): Promise<UnlistenFn> => listen<LinkState>("tether://link", (e) => f(e.payload)),
 };

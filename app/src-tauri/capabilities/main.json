@@ -59,6 +59,8 @@
     "allow-tasks",
     "allow-task-offer",
     "allow-grants",
-    "allow-grant-set"
+    "allow-grant-set",
+    "allow-tool-find",
+    "allow-tool-pick"
   ]
 }

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
-use tether_core::compute::{JobRef, JobState, Outcome, Preset, TaskKind};
+use tether_core::compute::{JobRef, JobState, Outcome, Preset, TaskKind, Tool};
 use tether_core::content::HoldReason;
 use tether_core::shelf::ShelfKind;
 use tether_core::DeviceId;
@@ -134,6 +134,15 @@ pub enum TasksCmd {
     Off { task: String },
     /// Take back a device's "always allow" for a job type here.
     Revoke { device: String, task: String },
+    /// Turn on a tool video or transcription needs: ffmpeg (found by itself, or
+    /// PATH), or whisper (PATH to whisper-cli, and --model).
+    Tool {
+        tool: String,
+        path: Option<std::path::PathBuf>,
+        /// whisper's speech model (for example ggml-base.bin).
+        #[arg(long)]
+        model: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -523,6 +532,21 @@ async fn tasks_cmd<W: Write>(target: &Target, out: &mut W, action: TasksCmd) -> 
                 r => return Err(unexpected(r)),
             }
         }
+        TasksCmd::Tool { tool, path, model } => {
+            let tool = Tool::from_name(&tool)
+                .ok_or_else(|| anyhow!("not a tool: {} (ffmpeg, whisper)", safe(&tool, false)))?;
+            let full = |p: std::path::PathBuf| -> Result<String> {
+                let p = std::fs::canonicalize(&p).map_err(|e| anyhow!("{}: {e}", p.display()))?;
+                Ok(p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+            };
+            let (path, model) = (path.map(full).transpose()?, model.map(full).transpose()?);
+            writeln!(out, "copying {} and checking it runs in the job sandbox...", tool.name())?;
+            out.flush()?;
+            match c.request(&Request::ToolSet { tool, path, model }).await? {
+                Reply::Tasks(t) => t,
+                r => return Err(unexpected(r)),
+            }
+        }
         TasksCmd::Revoke { device, task } => {
             let to = find_device(&list, &device)?.id;
             c.request(&Request::GrantSet { to, task: parse_task(&task)?, allowed: false }).await?;
@@ -542,6 +566,9 @@ async fn tasks_cmd<W: Write>(target: &Target, out: &mut W, action: TasksCmd) -> 
     } else {
         let offered: Vec<&str> = tasks.offered.iter().map(|t| task_text(*t)).collect();
         writeln!(out, "This device offers: {}", offered.join(", "))?;
+    }
+    for t in &tasks.tools {
+        writeln!(out, "  {}: {} ({})", t.tool.name(), safe(&t.version, false), size_text(t.bytes))?;
     }
     let grants = match c.request(&Request::Grants).await? {
         Reply::Grants(g) => g,

@@ -23,24 +23,48 @@ export interface JobsBackend {
   offer(task: string, offered: boolean): Promise<TasksView>;
   grants(): Promise<GrantView[]>;
   grantSet(to: string, task: string, allowed: boolean): Promise<void>;
+  /** Turn on a tool the daemon finds by itself. */
+  toolFind(tool: string): Promise<TasksView>;
+  /** Choose a tool in the native dialog; null if cancelled. */
+  toolPick(tool: string): Promise<TasksView | null>;
 }
 
-/** The job types, as the pages offer them. Video and transcription come later. */
-export const TASKS: { task: string; label: string; verb: string; ready: boolean }[] = [
-  { task: "archive", label: "Archive", verb: "Pack into an archive", ready: true },
-  { task: "images", label: "Images", verb: "Convert or resize images", ready: true },
-  { task: "video", label: "Video", verb: "Convert a video", ready: false },
-  { task: "transcribe", label: "Transcription", verb: "Transcribe speech", ready: false },
+/** The job types, as the pages offer them, and the tools each needs on the device that runs it. */
+export const TASKS: { task: string; label: string; verb: string; tools: string[] }[] = [
+  { task: "archive", label: "Archive", verb: "Archive", tools: [] },
+  { task: "images", label: "Images", verb: "Images", tools: [] },
+  { task: "video", label: "Video", verb: "Video", tools: ["ffmpeg"] },
+  { task: "transcribe", label: "Transcription", verb: "Transcribe", tools: ["ffmpeg", "whisper"] },
 ];
 
 export function taskLabel(task: string): string {
   return TASKS.find((t) => t.task === task)?.label ?? task;
 }
 
-/** A preset's name in words: "ZIP", "JPEG, long edge 1920". */
+/** The tools a job type needs that are not turned on here. */
+export function missingTools(task: string, tools: { tool: string }[]): string[] {
+  const have = new Set(tools.map((t) => t.tool));
+  return (TASKS.find((t) => t.task === task)?.tools ?? []).filter((t) => !have.has(t));
+}
+
+/** A preset's name in words: "ZIP", "JPEG, long edge 1920", "MP4, 1080p". */
 export function presetLabel(preset: string): string {
+  const named: Record<string, string> = {
+    zip: "ZIP",
+    "tar.zst": "tar.zst",
+    jpeg: "JPEG",
+    png: "PNG",
+    webp: "WebP",
+    "mp4:1080p": "MP4, 1080p",
+    "mp4:720p": "MP4, 720p",
+    h265: "H.265",
+    m4a: "audio only (M4A)",
+    text: "text",
+    srt: "subtitles (SRT)",
+    vtt: "subtitles (WebVTT)",
+  };
+  if (named[preset]) return named[preset];
   const [format, edge] = preset.split(":");
-  const named: Record<string, string> = { zip: "ZIP", "tar.zst": "tar.zst", jpeg: "JPEG", png: "PNG", webp: "WebP" };
   const base = named[format] ?? preset;
   return edge ? `${base}, long edge ${edge}` : base;
 }
@@ -108,13 +132,15 @@ const liveJobs: JobsBackend = {
   offer: (task, offered) => daemon.taskOffer(task, offered),
   grants: () => daemon.grants(),
   grantSet: (to, task, allowed) => daemon.grantSet(to, task, allowed),
+  toolFind: (tool) => daemon.toolFind(tool),
+  toolPick: (tool) => daemon.toolPick(tool),
 };
 
 // --- The browser preview ---
 
 const PEER = "d-mbp";
 let previewJobs: JobView[] = [];
-let previewTasks: TasksView = { supported: true, offered: ["archive"] };
+let previewTasks: TasksView = { supported: true, offered: ["archive"], tools: [] };
 let previewGrants: GrantView[] = [{ on: PEER, to: mock.ME, task: "images" }];
 let seq = 500;
 
@@ -183,7 +209,8 @@ const previewBackend: JobsBackend = {
     return previewTasks;
   },
   async offer(task, offered) {
-    if (offered && (task === "video" || task === "transcribe")) throw new Error("video and transcription need their tools, which come in a later version");
+    const missing = missingTools(task, previewTasks.tools);
+    if (offered && missing.length) throw new Error(`${task} jobs need ${missing[0]}: turn it on first`);
     previewTasks = { ...previewTasks, offered: offered ? [...new Set([...previewTasks.offered, task])] : previewTasks.offered.filter((t) => t !== task) };
     return previewTasks;
   },
@@ -195,6 +222,14 @@ const previewBackend: JobsBackend = {
     if (allowed) previewGrants = [...previewGrants, { on: mock.ME, to, task }];
     useJobs.getState().changed();
   },
+  async toolFind(tool) {
+    const version = tool === "ffmpeg" ? "ffmpeg version 9.1-full_build-www.gyan.dev" : "usage: whisper-cli [options] file0 file1 ...";
+    previewTasks = { ...previewTasks, tools: [...previewTasks.tools.filter((t) => t.tool !== tool), { tool, version, bytes: tool === "ffmpeg" ? 231_078_000 : 172_000_000 }] };
+    return previewTasks;
+  },
+  toolPick(tool) {
+    return previewBackend.toolFind(tool);
+  },
 };
 
 // --- The store ---
@@ -204,7 +239,7 @@ let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 export const useJobs = create<JobsState>((set, get) => ({
   backend: inDesktopApp ? liveJobs : previewBackend,
   jobs: [],
-  tasks: { supported: false, offered: [] },
+  tasks: { supported: false, offered: [], tools: [] },
   grants: [],
   loaded: false,
   error: null,

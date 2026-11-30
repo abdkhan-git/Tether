@@ -29,6 +29,7 @@ fn probe() {
             // write its output, all in its own folder.
             let input = std::fs::read("input.txt").expect("the input is readable");
             println!("progress 50");
+            eprintln!("note on stderr");
             std::fs::write("output.txt", input.iter().rev().copied().collect::<Vec<u8>>()).expect("writable");
             println!("progress 100");
             println!("PROBE:OK");
@@ -90,6 +91,10 @@ impl Setup {
     }
 
     fn run(&self, probe: &str, arg: &str, limits: Limits) -> (Report, Vec<String>) {
+        self.run_with(probe, arg, limits, false)
+    }
+
+    fn run_with(&self, probe: &str, arg: &str, limits: Limits, stderr_lines: bool) -> (Report, Vec<String>) {
         let program = self.tools.join("probe.exe");
         let args: Vec<String> = ["probe", "--exact", "--nocapture", "--test-threads=1"].map(String::from).into();
         let env = [("TETHER_PROBE", probe.to_string()), ("TETHER_PROBE_ARG", arg.to_string())];
@@ -101,6 +106,7 @@ impl Setup {
             read_dirs: std::slice::from_ref(&self.tools),
             env: &env,
             limits,
+            stderr_lines,
         };
         let mut lines = Vec::new();
         let report = sandbox::run(&spec, &mut |l| lines.push(l.to_string()), &AtomicBool::new(false))
@@ -256,6 +262,7 @@ fn cancelling_stops_it_within_a_second() {
         read_dirs: std::slice::from_ref(&s.tools),
         env: &env,
         limits: ROOMY,
+        stderr_lines: false,
     };
     let cancel = AtomicBool::new(false);
     let report = std::thread::scope(|scope| {
@@ -283,7 +290,20 @@ fn a_program_outside_its_readable_folders_is_refused() {
         read_dirs: std::slice::from_ref(&s.tools),
         env: &[],
         limits: ROOMY,
+        stderr_lines: false,
     };
     let err = sandbox::run(&spec, &mut |_| {}, &AtomicBool::new(false)).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn standard_error_lines_reach_the_caller_only_when_asked() {
+    let s = Setup::new("stderr");
+    std::fs::write(s.work.join("input.txt"), b"abc").unwrap();
+    let (_, quiet) = s.run_with("ok", "", ROOMY, false);
+    assert!(!quiet.iter().any(|l| l.contains("note on stderr")), "{quiet:?}");
+    std::fs::remove_file(s.work.join("output.txt")).unwrap();
+    let (report, told) = s.run_with("ok", "", ROOMY, true);
+    assert!(told.iter().any(|l| l == "note on stderr"), "{told:?}");
+    assert!(String::from_utf8_lossy(&report.stderr_tail).contains("note on stderr"));
 }

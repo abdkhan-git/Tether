@@ -110,6 +110,18 @@ Per worker: 1 job running at a time (adjustable to 4), at most 32 waiting, at mo
 - **Sandboxes per profile.** Each real profile has its own AppContainer (`Tether.Compute.<profile>`); throwaway daemons share `Tether.Compute.Ephemeral`, so tests leave no profile per run behind. Creating a profile retries briefly, for two processes doing it at once.
 - **Not yet:** a requester retries interrupted jobs (at most twice, best device first), but not yet a job whose worker went silent mid-run; video and transcription refuse to be offered until milestone 5.
 
+## Video and transcription as built (milestone 5)
+
+- **Turning a tool on** (Devices card: "Find it" or "Choose…"; `tether tasks tool ffmpeg [PATH]`, `tether tasks tool whisper PATH --model FILE`): the program is resolved (a winget link is followed), copied with every library beside it (at most 64 files, 1 GB; a model at most 4 GB) into `tools\ffmpeg\` or `tools\whisper\`, each file hashed with BLAKE3, and run once in the sandbox (`ffmpeg -version`, `whisper-cli -h`) to show it works there; its first line is shown as its version. With no path, ffmpeg is looked for on the PATH, then in winget's links (a fresh install is not on an older process's PATH). The page never sees a path: the dialog opens in Rust.
+- **Before every job** each file is hashed again; a changed or missing one fails the job (`ToolFailed`) until the tool is turned on again. Video needs ffmpeg; transcription needs ffmpeg and whisper; offering a job type without its tools is refused.
+- **Inputs** are judged from their first bytes: MP4/MOV/M4A (`ftyp`) and Matroska/WebM for video, plus WAV, MP3, FLAC and Ogg for transcription. Anything else (a playlist, an AVI) fails as `BadInput` before ffmpeg runs.
+- **ffmpeg** always gets `-hide_banner -nostdin -nostats -n -progress pipe:1 -protocol_whitelist file -f <sniffed demuxer> -i input`, then only what the preset adds (`-map 0:v:0 -map 0:a:0? -dn -sn`, the codec, the scale), and a fixed output name. Progress: `out_time_us` over the input's `Duration` (on stderr, which the sandbox can now hand on too).
+- **Transcription** is two sandboxed runs in one job folder: ffmpeg to 16 kHz mono WAV (the first quarter of the bar), then `whisper-cli -m <model> -f audio.wav -l auto -t <cores> -pp -of output -otxt|-osrt|-ovtt`. Results are checked: an MP4/M4A for video, UTF-8 text (at most 64 MB) for a transcript.
+- **Names:** `clip (1080p).mp4`, `clip (720p).mp4`, `clip (H.265).mp4`, `clip.m4a`, `memo.txt`, `memo.srt`, `memo.vtt`.
+- **Upgrade:** what milestones 3 and 4 saved (no tools) still loads, so jobs started before an upgrade are not forgotten.
+- **Owner's choices (2026-11-30):** ffmpeg installed with winget (`Gyan.FFmpeg`, 9.1 full build); whisper.cpp's 64-bit CPU build (release `b5907`, SHA-256 checked against GitHub's) and the base model (`ggml-base.bin`, SHA-1 checked against whisper.cpp's list), in `%LOCALAPPDATA%\Programs\whisper-cpp`.
+- **Found on the way:** the ephemeral daemons tests start are killed, not stopped, so each left its folder in %TEMP% with a 231 MB copy of ffmpeg (3.1 GB after a day of testing). An ephemeral daemon now holds a marker in its folder (no other process can delete it on Windows) and sweeps, at start, folders whose marker nobody holds.
+
 ## Simulator invariants
 
 A compute model in `tether-sim`. Devices offer job types, grant and withdraw permissions, submit and cancel jobs; workers start and finish them, and crash and restart from their store. The adversary signs grants as itself that try to name another device as the one affected (impossible by construction, and checked), sends `JobEnd` for jobs it is not the worker of and `JobCancel` for jobs it did not submit, and submits jobs with no grant.

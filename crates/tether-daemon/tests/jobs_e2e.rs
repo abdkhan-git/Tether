@@ -287,3 +287,34 @@ async fn a_job_cancels_cleanly_on_the_device_running_it() {
     assert!(left.is_empty(), "B left {left:?}");
     let _ = std::fs::remove_dir_all(&input);
 }
+
+/// The folders of ephemeral daemons in %TEMP%, by profile.
+fn ephemeral_folders(profile: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("tether-{profile}-")))
+        .map(|e| e.path())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_ephemeral_daemons_folder_is_swept_and_a_running_ones_is_not() {
+    let (killed, ctl_killed) = Daemon::with_control("sweep-killed");
+    let (running, ctl_running) = Daemon::with_control("sweep-running");
+    // Both are up (their control channels answer), so both folders exist.
+    client(&ctl_killed).await;
+    client(&ctl_running).await;
+    assert_eq!(ephemeral_folders(&ctl_killed.profile).len(), 1);
+    assert_eq!(ephemeral_folders(&ctl_running.profile).len(), 1);
+    drop(killed); // the harness kills the process: no clean shutdown
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(ephemeral_folders(&ctl_killed.profile).len(), 1, "a killed daemon leaves its folder");
+
+    // The next ephemeral daemon to start sweeps it, and leaves the running one's.
+    let (_next, ctl_next) = Daemon::with_control("sweep-next");
+    client(&ctl_next).await;
+    assert!(ephemeral_folders(&ctl_killed.profile).is_empty(), "the killed daemon's folder was not swept");
+    assert_eq!(ephemeral_folders(&ctl_running.profile).len(), 1, "a running daemon's folder was swept");
+    drop(running);
+}

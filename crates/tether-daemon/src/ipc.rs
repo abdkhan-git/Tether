@@ -217,6 +217,13 @@ async fn handle(ctx: &Ctx, quic: &quinn::Endpoint, request: Request) -> Result<R
         }
         Request::Tasks => Reply::Tasks(ctx.tasks()),
         Request::TaskOffer { task, offered } => Reply::Tasks(ctx.task_offer(task, offered)?),
+        // Copies and hashes the program and runs it once: off the async runtime.
+        Request::ToolSet { tool, path, model } => {
+            let c = ctx.clone();
+            Reply::Tasks(
+                tokio::task::spawn_blocking(move || c.tool_set(tool, path.as_deref(), model.as_deref())).await??,
+            )
+        }
         Request::Grants => Reply::Grants(ctx.grants_list()),
         Request::GrantSet { to, task, allowed } => {
             net::broadcast(ctx, ctx.grant_set(to, task, allowed)?);
