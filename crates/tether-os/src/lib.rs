@@ -10,5 +10,6 @@
 pub mod clipboard;
 pub mod health;
 pub mod local;
+pub mod net;
 pub mod pointer;
 pub mod sandbox;

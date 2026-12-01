@@ -25,7 +25,7 @@ mod unix;
 #[cfg(unix)]
 use unix as imp;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 use windows as imp;
 

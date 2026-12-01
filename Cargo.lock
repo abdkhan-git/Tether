@@ -5784,6 +5784,7 @@ dependencies = [
  "libc",
  "objc2-app-kit",
  "objc2-foundation",
+ "socket2 0.6.5",
  "sysinfo",
  "tokio",
  "windows-sys 0.61.2",

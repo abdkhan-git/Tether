@@ -72,7 +72,11 @@ pub(crate) fn current_user_sid() -> io::Result<String> {
     // SAFETY: the call above succeeded, so `raw` is an open handle that we own
     // and nothing else will close.
     let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    token_user_sid(&token)
+}
 
+/// The user SID of an access token opened with `TOKEN_QUERY`, as a string.
+pub(crate) fn token_user_sid(token: &OwnedHandle) -> io::Result<String> {
     let mut len = 0u32;
     // SAFETY: asking for the size: a null buffer with length 0 is allowed; the
     // call fails with ERROR_INSUFFICIENT_BUFFER and writes the size to `len`.
