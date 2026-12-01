@@ -59,7 +59,7 @@ fn main() {
     }
     let sum = |f: fn(&Report) -> usize| reports.iter().map(f).sum::<usize>();
     println!(
-        "{seeds} seeds, {} devices, {} steps each, {threads} threads: {failed} failed, {} ops, {} pins/unpins/deletes ({} deletes), {} renames, {} sends, {} note edits ({} from a stale editor), {} note changes, {} shelf adds ({} removes, {} pins), {} chunks fetched ({} forged answers refused, {} transfer restarts), {} jobs asked ({} started, {} refused, {} cancels, {} meddled with by others), {} grants, {} worker crashes, {} network faults, {} attacks, {} revocations, {:.2?}",
+        "{seeds} seeds, {} devices, {} steps each, {threads} threads: {failed} failed, {} ops, {} pins/unpins/deletes ({} deletes), {} renames, {} sends, {} note edits ({} from a stale editor), {} note changes, {} shelf adds ({} removes, {} pins), {} chunks fetched ({} forged answers refused, {} transfer restarts), {} jobs asked ({} started, {} refused, {} cancels, {} meddled with by others), {} grants, {} worker crashes, bridge: {} port grants, {} labels, {} connections tried ({} accepted, {} refused, {} closed on withdrawal), {} network faults, {} attacks, {} revocations, {:.2?}",
         cfg.devices,
         cfg.steps,
         sum(|r| r.ops),
@@ -83,6 +83,12 @@ fn main() {
         sum(|r| r.meddles),
         sum(|r| r.grants),
         sum(|r| r.worker_crashes),
+        sum(|r| r.port_grants),
+        sum(|r| r.port_labels),
+        sum(|r| r.bridge_opens),
+        sum(|r| r.bridge_accepted),
+        sum(|r| r.bridge_refused),
+        sum(|r| r.bridge_withdrawn),
         sum(|r| r.faults),
         sum(|r| r.attacks),
         sum(|r| r.revoked as usize),

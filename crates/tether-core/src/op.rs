@@ -83,6 +83,11 @@ pub enum OpKind {
     JobCancel { job: crate::compute::JobRef },
     /// How a job ended. Counts only from the job's worker; the first one wins.
     JobEnd { job: crate::compute::JobRef, outcome: crate::compute::Outcome },
+    /// Name one of **the author's own** shared ports ("Vite"). Display only;
+    /// who may reach the port is decided by grants alone. The latest per
+    /// `(author, port)` wins. The label must already be clean
+    /// ([`crate::bridge::clean_label`]); an empty one clears it.
+    PortLabel { port: u16, label: String },
 }
 
 /// A note, named by the `(device, seq)` of the `NoteCreate` that made it.

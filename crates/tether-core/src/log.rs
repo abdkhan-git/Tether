@@ -313,6 +313,15 @@ impl OpLog {
             OpKind::JobSubmit { ttl_ms, .. } if *ttl_ms == 0 || *ttl_ms > crate::compute::MAX_JOB_TTL_MS => {
                 return Err(LocalError::TooLarge)
             }
+            OpKind::Grant { cap, .. } if !cap.within_limits() => return Err(LocalError::TooLarge),
+            OpKind::PortLabel { label, .. } if label.len() > crate::bridge::MAX_LABEL_BYTES => {
+                return Err(LocalError::NameTooLong)
+            }
+            OpKind::PortLabel { port, label }
+                if !crate::bridge::shareable(*port) || crate::bridge::clean_label(label) != *label =>
+            {
+                return Err(LocalError::TooLarge)
+            }
             _ => {}
         }
         let me = self.me();
@@ -878,6 +887,27 @@ impl OpLog {
             .into_iter()
             .filter(|((on, to, _), (_, allowed))| *allowed && self.trust.is_active(*on) && self.trust.is_active(*to))
             .map(|(grant, _)| grant)
+            .collect()
+    }
+
+    /// Labels of shared ports, as `(author, port) -> label`: the latest
+    /// effective `PortLabel` per pair, by (HLC time, device, seq); an empty
+    /// label clears it. A function of the operations held.
+    pub fn port_labels(&self) -> BTreeMap<(DeviceId, u16), String> {
+        let mut latest: BTreeMap<(DeviceId, u16), (OrderKey, &str)> = BTreeMap::new();
+        for op in self.all_ops().filter(|op| self.is_effective(op)) {
+            if let OpKind::PortLabel { port, label } = &op.kind {
+                let key = (op.ts, op.device, op.seq);
+                let slot = latest.entry((op.device, *port)).or_insert((key, label));
+                if key > slot.0 {
+                    *slot = (key, label);
+                }
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|(_, (_, label))| !label.is_empty())
+            .map(|(k, (_, label))| (k, label.to_string()))
             .collect()
     }
 

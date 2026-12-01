@@ -355,7 +355,14 @@ impl Ctx {
     /// Every "always allow" in force.
     pub fn grants_list(&self) -> Vec<(DeviceId, DeviceId, TaskKind)> {
         let s = self.lock();
-        s.log.grants().into_iter().map(|(on, to, Capability::TasksRun(task))| (on, to, task)).collect()
+        s.log
+            .grants()
+            .into_iter()
+            .filter_map(|(on, to, cap)| match cap {
+                Capability::TasksRun(task) => Some((on, to, task)),
+                Capability::PortsConnect(_) => None,
+            })
+            .collect()
     }
 
     /// Let `to` run `task` here without asking, or take that back.

@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backoff;
+pub mod bridge;
 pub mod clock;
 pub mod compute;
 pub mod content;

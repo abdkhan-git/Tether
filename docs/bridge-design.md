@@ -103,6 +103,12 @@ A bridge model in `tether-sim`. Devices share and stop sharing ports with chosen
 - Every honest device computes the same shares for every pair of devices, equal to the oracle, whatever order the operations arrived in.
 - Mutation checks to prove the invariants bite: any device's grant counting, the oldest grant winning, a revoked requester still accepted, open connections surviving a withdrawal.
 
+### As built (milestone 1, 2026-11-30)
+
+- `tether_core::bridge`: `Shares::from_log(log)` resolves every share once (from `OpLog::grants()` and `OpLog::port_labels()`); `may_open(on, from, port)` refuses `NotShareable`, `NotMember` (also a device asking itself) or `NotShared`; `shared_by(on)`; `shared_with(to)` keeps at most 32 ports per sharing device, the lowest. `Shares` is equal on every device that holds the same operations, so the daemon can keep one and rebuild it when the log changes. `clean_label`, `shareable`, `control_port`.
+- `Capability::PortsConnect(u16)` (appended, so existing grants decode unchanged) and `OpKind::PortLabel`. A port grant below 1024, or a label that is long or not already clean, is out of limits: refused by `append_local` and dropped on receipt.
+- **Found by the simulator: "re-check when the log changes" must not mean "when the number of operations changes".** The model first re-checked a device's open connections when its operation count moved. Seed 188 failed: a revocation added one operation and pruned exactly one of the revoked device's, so the count stayed the same, the re-check was skipped, and a revoked device kept its connection. The daemon must re-check on every applied batch that changed the version vector *or* membership (it already reports `membership_changed`), never on a count.
+
 ## Tests for the rest (daemon, `tether-os`)
 
 - **Byte for byte:** random sizes from 0 to 64 MiB through the bridge to an echo server, both directions at once; half-close (the client shuts its sending side and still reads the whole reply); a reset on either end resets the other; 128 connections at once, the 129th waits for a slot.

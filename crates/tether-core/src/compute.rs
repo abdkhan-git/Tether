@@ -242,11 +242,26 @@ impl Preset {
 }
 
 /// A power one device gives another over itself (SECURITY.md, "Capabilities").
-/// `ports.connect` and `input.control` join this with F3 and F2.
+/// `input.control` joins this with F2. New variants go at the end: the
+/// encoding numbers them in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Capability {
     /// Run jobs of this type here without asking each time.
     TasksRun(TaskKind),
+    /// Reach this TCP port on this device's loopback through the localhost
+    /// bridge (F3, [`crate::bridge`]). Only ports from
+    /// [`crate::bridge::MIN_PORT`] up; any other is out of limits.
+    PortsConnect(u16),
+}
+
+impl Capability {
+    /// Within limits: a port grant must name a shareable port.
+    pub fn within_limits(self) -> bool {
+        match self {
+            Capability::TasksRun(_) => true,
+            Capability::PortsConnect(port) => crate::bridge::shareable(port),
+        }
+    }
 }
 
 /// A job, named by the `(device, seq)` of the `JobSubmit` that asked for it.

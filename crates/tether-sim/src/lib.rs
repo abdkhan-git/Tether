@@ -14,6 +14,7 @@ use tether_core::notes::{Doc, Edit, Run, Side};
 use tether_core::shelf::{text_root, ShelfKind, ShelfRef, DEFAULT_TTL_MS};
 use tether_core::{DeviceId, DeviceKey, ItemId, NoteRef, Op, OpKind, OpLog, Timestamp};
 
+mod bridge;
 mod compute;
 pub mod transfer;
 
@@ -105,6 +106,14 @@ pub struct Report {
     pub grants: usize,
     pub meddles: usize,
     pub worker_crashes: usize,
+    /// Bridge: port grants given or withdrawn, labels; connections tried,
+    /// accepted, refused, and closed because a grant or membership changed.
+    pub port_grants: usize,
+    pub port_labels: usize,
+    pub bridge_opens: usize,
+    pub bridge_accepted: usize,
+    pub bridge_refused: usize,
+    pub bridge_withdrawn: usize,
     pub revoked: bool,
     /// `None` when every invariant held.
     pub failure: Option<String>,
@@ -177,9 +186,16 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
     // Every pin and delete a device made, kept for the oracle in `check_marks`.
     let mut marks: Vec<Op> = Vec::new();
     let mut jobs = compute::Oracle::default();
+    let mut ports = bridge::Bridge::default();
 
     for step in 0..cfg.steps {
         now += 1 + rng.below(50);
+        // Judge what the previous step left open (at the top, because some
+        // steps end early with `continue`).
+        if let Err(failure) = bridge::after_step(&devices, &mut ports, &mut report, &mut rng) {
+            report.failure = Some(format!("step {step}: {failure}"));
+            return report;
+        }
 
         if rng.chance(cfg.partition_rate) {
             let d = rng.below(n as u64) as usize;
@@ -323,6 +339,11 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
                 report.failure = Some(format!("step {step}: {failure}"));
                 return report;
             }
+        } else if (62..68).contains(&roll) {
+            if let Err(failure) = bridge::step(&mut devices, &mut ports, &mut marks, &mut report, now, &mut rng) {
+                report.failure = Some(format!("step {step}: {failure}"));
+                return report;
+            }
         } else {
             let from = rng.below(n as u64) as usize;
             let to = (from + 1 + rng.below(n as u64 - 1) as usize) % n;
@@ -358,13 +379,18 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
         }
         heal(&mut devices, now, &mut rng);
     }
+    if let Err(failure) = bridge::after_step(&devices, &mut ports, &mut report, &mut rng) {
+        report.failure = Some(format!("after healing: {failure}"));
+        return report;
+    }
 
     report.failure = check_local_invariants(&devices)
         .or_else(|| check_convergence(&devices))
         .or_else(|| check_marks(&devices, &marks))
         .or_else(|| check_notes(&devices, &marks))
         .or_else(|| check_shelf(&devices, &marks, now))
-        .or_else(|| compute::check(&devices, &marks));
+        .or_else(|| compute::check(&devices, &marks))
+        .or_else(|| bridge::check(&devices, &marks));
     for i in 0..TRANSFERS {
         if report.failure.is_some() {
             break;
@@ -588,11 +614,16 @@ fn attack(devices: &mut [Device], attacker: &DeviceKey, now: u64, rng: &mut Rng)
             op.device = author_id;
             op
         }
-        // Grants a member power over itself... to itself, signed by the
-        // attacker. Honest devices never grant to themselves.
+        // Grants a member power over itself... to itself, or labels one of
+        // its ports, signed by the attacker. Honest devices never grant to
+        // themselves, and never write FORGED.
         8 => {
-            let cap = Capability::TasksRun(TaskKind::Video);
-            let mut op = Op::sign(attacker, next, ts, OpKind::Grant { to: author_id, cap, allowed: true });
+            let kind = match rng.below(3) {
+                0 => OpKind::Grant { to: author_id, cap: Capability::TasksRun(TaskKind::Video), allowed: true },
+                1 => OpKind::Grant { to: author_id, cap: Capability::PortsConnect(3000), allowed: true },
+                _ => OpKind::PortLabel { port: 3000, label: FORGED.into() },
+            };
+            let mut op = Op::sign(attacker, next, ts, kind);
             op.device = author_id;
             op
         }
@@ -669,6 +700,7 @@ fn holds_forgery(log: &OpLog) -> bool {
         OpKind::ShelfAdd { name, .. } => name == FORGED,
         OpKind::JobEnd { outcome, .. } => *outcome == Outcome::Failed(FailCode::BadOutput),
         OpKind::Grant { to, .. } => *to == op.device,
+        OpKind::PortLabel { label, .. } => label == FORGED,
         OpKind::JobSubmit { .. } | OpKind::JobCancel { .. } => false,
         OpKind::DeviceRevoked { .. }
         | OpKind::Pin { .. }
@@ -1030,11 +1062,17 @@ mod tests {
         let (mut edits, mut stale, mut metas) = (0, 0, 0);
         let (mut adds, mut removes, mut pins) = (0, 0, 0);
         let (mut fetched, mut forged, mut restarts) = (0, 0, 0);
+        let (mut port_grants, mut labels, mut accepted, mut refused_conns, mut withdrawn) = (0, 0, 0, 0, 0);
         let (mut submitted, mut started, mut refused, mut cancels, mut grants, mut meddles, mut crashes) =
             (0, 0, 0, 0, 0, 0, 0);
         for seed in 0..300 {
             let report = run(seed, &cfg);
             assert!(report.failure.is_none(), "seed {seed} failed: {:?}", report.failure);
+            port_grants += report.port_grants;
+            labels += report.port_labels;
+            accepted += report.bridge_accepted;
+            refused_conns += report.bridge_refused;
+            withdrawn += report.bridge_withdrawn;
             submitted += report.jobs_submitted;
             started += report.jobs_started;
             refused += report.jobs_refused;
@@ -1066,6 +1104,12 @@ mod tests {
                 && meddles > 100
                 && crashes > 300,
             "compute must be exercised: {submitted} submitted, {started} started, {refused} refused, {cancels} cancels, {grants} grants, {meddles} meddles, {crashes} crashes"
+        );
+        println!("bridge: {port_grants} grants, {labels} labels, {accepted} accepted, {refused_conns} refused, {withdrawn} withdrawn");
+        assert!(
+            // 6,184 grants, 860 labels, 515 accepted, 1,309 refused, 63 withdrawn when written.
+            port_grants > 3_000 && labels > 400 && accepted > 300 && refused_conns > 700 && withdrawn > 35,
+            "the bridge must be exercised: {port_grants} grants, {labels} labels, {accepted} accepted, {refused_conns} refused, {withdrawn} closed on withdrawal"
         );
         // Restarts depend on the random stream, which every new feature shifts
         // (94 in 300 seeds after Compute was added; over 100 before).

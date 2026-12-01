@@ -44,6 +44,7 @@ pub fn op_size(op: &Op) -> usize {
             | OpKind::JobSubmit { .. }
             | OpKind::JobCancel { .. }
             | OpKind::JobEnd { .. } => 0,
+            OpKind::PortLabel { label, .. } => label.len(),
         }
 }
 
@@ -79,6 +80,12 @@ pub fn op_within_limits(op: &Op) -> bool {
             OpKind::ShelfRemove { .. } | OpKind::ShelfPin { .. } => true,
             // Everything else in a job is an enum or a fixed-size reference.
             OpKind::JobSubmit { ttl_ms, .. } => *ttl_ms > 0 && *ttl_ms <= crate::compute::MAX_JOB_TTL_MS,
-            OpKind::Grant { .. } | OpKind::JobCancel { .. } | OpKind::JobEnd { .. } => true,
+            OpKind::Grant { cap, .. } => cap.within_limits(),
+            OpKind::JobCancel { .. } | OpKind::JobEnd { .. } => true,
+            OpKind::PortLabel { port, label } => {
+                crate::bridge::shareable(*port)
+                    && label.len() <= crate::bridge::MAX_LABEL_BYTES
+                    && crate::bridge::clean_label(label) == *label
+            }
         }
 }
