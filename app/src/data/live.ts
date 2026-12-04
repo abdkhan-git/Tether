@@ -9,6 +9,7 @@ import { useTether, type Backend } from "./store";
 import { noteEvents, useNotes } from "./notes";
 import { useShelf } from "./shelf";
 import { useJobs } from "./jobs";
+import { usePorts } from "./ports";
 
 /** Items fetched per history page (the daemon's maximum). */
 const PAGE = 100;
@@ -111,10 +112,14 @@ function onEvent(e: DaemonEvent) {
     case "jobProgress":
       useJobs.getState().onProgress(e.worker, e.jobs);
       break;
+    case "portsChanged":
+      usePorts.getState().changed();
+      break;
     case "lagged":
       void refreshAll();
       useShelf.getState().changed();
       useJobs.getState().changed();
+      usePorts.getState().changed();
       noteEvents.reopenAll();
       useNotes.getState().changed();
       break;
@@ -215,6 +220,7 @@ export async function connectDaemon(): Promise<void> {
       useNotes.getState().changed();
       useShelf.getState().changed();
       useJobs.getState().changed();
+      usePorts.getState().changed();
     } else set({ link });
   });
   // The first `status` call also starts the daemon if none is running.

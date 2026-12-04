@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-port-check"
+description = "Enables the port_check command without any pre-configured scope."
+commands.allow = ["port_check"]
+
+[[permission]]
+identifier = "deny-port-check"
+description = "Denies the port_check command without any pre-configured scope."
+commands.deny = ["port_check"]

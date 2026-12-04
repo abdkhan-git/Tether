@@ -152,6 +152,20 @@ pub fn for_job_ended(done: bool, cx: &Context<'_>) -> Option<(String, String)> {
     })
 }
 
+/// The notification when a port this device shares is paused because another
+/// program took it. It names the port number only: not the program and not
+/// the label (notification history is kept on disk, unencrypted). Shown only
+/// when the window is not in front: there, the Devices card says it.
+pub fn for_port_paused(port: u16, cx: &Context<'_>) -> Option<(String, String)> {
+    if !cx.enabled || cx.window_focused {
+        return None;
+    }
+    Some((
+        format!("Sharing port {port} is paused"),
+        "Another program took that port on this computer. Open Tether to share it again.".into(),
+    ))
+}
+
 fn capital(word: &str) -> String {
     let mut chars = word.chars();
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()

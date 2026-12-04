@@ -6,6 +6,7 @@ import { inDesktopApp } from "./data/daemon";
 import { startMockDaemon } from "./data/store";
 import { startShelf } from "./data/shelf";
 import { startJobs } from "./data/jobs";
+import { startPorts } from "./data/ports";
 
 // Inside the desktop app the data comes from tetherd. In a plain browser
 // (`npm run dev`) there is no daemon, so preview data stands in for it.
@@ -42,6 +43,7 @@ async function start() {
   void startShelf();
   // Jobs (Compute): the Files page's Jobs list, the Devices cards and the prompt.
   void startJobs();
+  void startPorts();
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <App />

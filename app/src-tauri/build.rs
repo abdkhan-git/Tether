@@ -61,6 +61,13 @@ const COMMANDS: &[&str] = &[
     "grant_set",
     "tool_find",
     "tool_pick",
+    "ports",
+    "port_check",
+    "port_share",
+    "port_stop",
+    "port_listen",
+    "port_reshare",
+    "port_open",
 ];
 
 fn main() {

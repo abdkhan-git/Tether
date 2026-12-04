@@ -205,6 +205,47 @@ export interface GrantView {
   task: string;
 }
 
+/** A port this device shares (`ports::MyPortView`). */
+export interface MyPortView {
+  port: number;
+  label: string | null;
+  /** The devices that may reach it. */
+  to: string[];
+  /** The program it is bound to (file name), and its full path. */
+  program: string | null;
+  programPath: string | null;
+  /** Another program took the port: "Share again" lets it through. */
+  paused: boolean;
+  open: number;
+  /** What the port usually is, when it gives control of the machine. */
+  control: string | null;
+}
+
+/** A port another device shares with this one (`ports::TheirPortView`). */
+export interface TheirPortView {
+  on: string;
+  port: number;
+  label: string | null;
+  /** This device listens for it (the switch on its card). */
+  enabled: boolean;
+  /** The number it listens on here, while it does. */
+  localPort: number | null;
+  open: number;
+  note: string | null;
+}
+
+export interface PortsView {
+  /** Why the bridge cannot run on this computer, if it cannot. */
+  unavailable: string | null;
+  mine: MyPortView[];
+  theirs: TheirPortView[];
+}
+
+export interface PortCheck {
+  shareable: boolean;
+  control: string | null;
+}
+
 /** Files dropped on the window or picked: what became of each, by name. */
 export type DropView =
   | { state: "over" }
@@ -229,6 +270,7 @@ export type DaemonEvent =
   | { type: "shelfProgress"; root: string; have: number; total: number; state: "fetching" | "waiting" | "failed" | null; reason: string | null }
   | { type: "jobsChanged" }
   | { type: "jobProgress"; worker: string; jobs: JobStatusView[] }
+  | { type: "portsChanged" }
   | { type: "lagged" };
 
 export const daemon = {
@@ -294,6 +336,14 @@ export const daemon = {
   toolFind: (tool: string) => invoke<TasksView>("tool_find", { tool }),
   /** Opens the native file dialog (in Rust); null if cancelled. */
   toolPick: (tool: string) => invoke<TasksView | null>("tool_pick", { tool }),
+  ports: () => invoke<PortsView>("ports"),
+  portCheck: (port: number) => invoke<PortCheck>("port_check", { port }),
+  portShare: (port: number, label: string | null, to: string[], confirm: boolean) => invoke<PortsView>("port_share", { port, label, to, confirm }),
+  portStop: (port: number) => invoke<PortsView>("port_stop", { port }),
+  portListen: (on: string, port: number, enabled: boolean) => invoke<PortsView>("port_listen", { on, port, enabled }),
+  portReshare: (port: number) => invoke<PortsView>("port_reshare", { port }),
+  /** Opens http://localhost:<the local port>/, built in Rust from the share. */
+  portOpen: (on: string, port: number) => invoke<void>("port_open", { on, port }),
   onEvent: (f: (e: DaemonEvent) => void): Promise<UnlistenFn> => listen<DaemonEvent>("tether://event", (e) => f(e.payload)),
   onLink: (f: (s: LinkState) => void): Promise<UnlistenFn> => listen<LinkState>("tether://link", (e) => f(e.payload)),
 };

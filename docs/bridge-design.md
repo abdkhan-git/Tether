@@ -133,6 +133,13 @@ A bridge model in `tether-sim`. Devices share and stop sharing ports with chosen
   - **After pairing, the inviter refused the new device as "not a member"** until the next grant arrived, because a local membership change never passed through `apply`. Shares are now resolved again in `refresh_gate`.
   - **One mutation survived at first:** removing the sharing side's reset on withdrawal, because the honest listening side resets too. A test where the listening side plays a compromised device now catches it.
 
+### As built (milestone 4, the app, 2026-12-04)
+
+- **Devices page:** this device's card has **Shared ports** ("Share a port…"; each share with its name, who can reach it, its program and open count, Change and Stop; a paused share says why, with **Share again**), and every other device's card has **Ports shared with this PC** (the local address, Open in browser, Copy address, the switch, and the note when it listens on another number or the other device is offline). `app/src/components/Ports.tsx`, `app/src/data/ports.ts`.
+- **The share sheet:** port, an optional name, and the devices, all ticked (the owner's choice). For a control port the sheet says what the port usually is and the button becomes **Yes, share it**. It is rendered through a portal: opened from inside a card, whose motion transform would otherwise pin the overlay under the cards after it (seen in the first screenshot).
+- **Shell:** seven commands (`ports`, `port_check`, `port_share`, `port_stop`, `port_listen`, `port_reshare`, `port_open`), main window only; ports, device ids (at most 64, duplicates dropped) and labels checked in Rust. `port_open` takes a share (device, port), not a URL. "Sharing paused" is a notification naming the port only, for a share paused since the app last looked (never for one already paused at start).
+- **Found in the release-app check:** with both daemons on one machine and the service gone, a share reached the *other daemon's* listener, a loop through Tether. On two machines the same thing would let a device pass on a port it only forwards. The sharing side now refuses a connection whose program is Tether's own daemon (`NotShareable`, worded on the listening card), with an end-to-end test.
+
 ## Tests for the rest (daemon, `tether-os`)
 
 - **Byte for byte:** random sizes from 0 to 64 MiB through the bridge to an echo server, both directions at once; half-close (the client shuts its sending side and still reads the whole reply); a reset on either end resets the other; 128 connections at once, the 129th waits for a slot.
@@ -162,58 +169,4 @@ UDP; sharing a port of another machine on the desktop's LAN (only loopback, by d
 
 ## Threat model
 
-```
-Feature: localhost bridge. A device shares a TCP port on its loopback with chosen devices
-  (signed Grant { PortsConnect(port) } per device, PortLabel); those devices listen on their
-  own loopback and carry each connection over a separate, mutually authenticated QUIC
-  connection (ALPN tether-bridge/1) to the sharing device, which dials only its own loopback
-  at the shared port. tether-core bridge.rs (shares_for, may_open), tether-os net.rs
-  (loopback_peer), tether-daemon bridge.rs, the Devices page. Design: docs/bridge-design.md.
-Capability it needs: ports.connect, per port and per device, off by default. Sharing is a
-  local action on the sharing device (its main window or its CLI); a Grant applies only to
-  its signer, so no other device can share anything on it. Stoppable per port and per
-  device from that device's card or `tether ports stop`.
-What an attacker gains if it is abused: whatever the shared service gives to localhost
-  (dev servers often trust localhost fully; a debugger port means running code); a way
-  into other services on the desktop or its LAN; a desktop service exposed to the laptop's
-  network, to other accounts on the laptop, or to web pages the laptop's browser visits;
-  sync stalled by bridged traffic.
-Who could abuse it: a compromised member (connects to what it was given, tries ports it
-  was not, floods connections, forges grants); a web page on the listening device (DNS
-  rebinding to localhost); another OS user or a process of another user on the listening
-  device; a different program that takes the shared port on the sharing device; someone
-  on the network (gets nothing: rule 1, and listeners are loopback only).
-Mitigations:
-  - Nothing shared by default; a grant per port and per device, signed by the device that
-    is affected (cannot be forged); grants from or to a revoked device count for nothing;
-    may_open checked on every connection and again on every log change (open ones closed).
-  - Loopback only on both sides: the dialer takes a port, never an address (by type); the
-    listener binds 127.0.0.1 and [::1] with an exclusive bind.
-  - Only the listening device's own user: the program on the other end of each accepted
-    connection must run as the daemon's user (loopback_peer); fail closed.
-  - DNS rebinding: an HTTP/1.x request whose Host is not localhost, *.localhost,
-    127.0.0.1 or [::1] gets 421 and is closed.
-  - The program behind the port: recorded at share time; each connection's other end
-    checked after connecting (no gap); a different program pauses the share until the
-    user shares again.
-  - Ports below 1024 refused; control ports (RDP, VNC, WinRM, Docker, debuggers, adb) need
-    a second confirmation with the reason shown.
-  - The bridge has its own QUIC connection, so its flow control cannot stall sync; bounded
-    streams, windows and rates; no content logged.
-  - Main-window-only commands in the app; every port, id and device checked in Rust; Open
-    in browser builds the URL in Rust.
-Limits: see "Limits" above.
-Test or invariant proving the main property: simulator bridge model (a connection accepted
-  only under the sharing device's own grant in force; closed after withdrawal or
-  revocation; shares agree with an oracle; mutation checks); daemon end-to-end tests
-  (refusals, withdrawal within a second, ProgramChanged, loopback-only, rebinding, the
-  clipboard-does-not-wait test with a control); tether-os loopback_peer tests.
-Residual risk the user should know about: a shared service is as reachable from the other
-  device as from this one, with all the trust it gives localhost; a compromised device
-  you shared with can use it fully until you stop the share or revoke the device; the
-  program check names a program, not a project (any node.exe passes for a node.exe share);
-  on the listening device any program of the same user, including malware already running
-  as that user, can use the forwarded port; non-HTTP protocols are not checked against
-  rebinding (browsers cannot speak them); macOS and Linux cannot share or listen until
-  loopback_peer is verified there.
-```
+In [SECURITY.md](SECURITY.md), "Localhost bridge: share a port with your devices" (moved there with milestone 4, updated to what was built).

@@ -374,6 +374,40 @@ async fn the_sharing_side_closes_connections_itself_when_a_share_is_withdrawn() 
     assert!(asked.elapsed() < Duration::from_secs(1));
 }
 
+/// A port Tether itself forwards is never shared on: B shares its service
+/// with A; A then tries to share the local port it listens on for it with B.
+/// The program on that port is A's own daemon, so A refuses, and binds
+/// nothing. (Found in the release-app check: with both daemons on one
+/// machine, a share whose service had died reached the other daemon's
+/// listener instead, a loop through Tether.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_tether_forwards_is_not_shared_on() {
+    let (_a, _b, mut ca, mut cb, id_a, id_b) = pair_two().await;
+    let service = echo_server();
+    ports(&mut cb, Request::PortShare { port: service, label: None, to: vec![id_a], confirm: false }).await;
+    let forwarded = listening_for(&mut ca, id_b, service).await;
+
+    // A shares the port it listens on for B's service, back to B.
+    ports(&mut ca, Request::PortShare { port: forwarded, label: None, to: vec![id_b], confirm: false }).await;
+    let back = listening_for(&mut cb, id_a, forwarded).await;
+    let addr: SocketAddr = format!("127.0.0.1:{back}").parse().unwrap();
+    let got = tokio::task::spawn_blocking(move || round_trip(addr, b"loop")).await.unwrap();
+    assert!(got.map_or(true, |b| b.is_empty()), "a forwarded port was passed on");
+    let note = until(&mut cb, Duration::from_secs(5), |p| {
+        p.theirs.iter().find(|t| t.port == forwarded).and_then(|t| t.note.clone())
+    })
+    .await;
+    assert!(note.contains("Tether forwards"), "{note}");
+    let mine = ports(&mut ca, Request::Ports).await.mine;
+    let share = mine.iter().find(|m| m.port == forwarded).unwrap();
+    assert!(share.program.is_none() && !share.paused, "it bound or paused on Tether's own listener: {share:?}");
+
+    // The direct way still works.
+    let direct: SocketAddr = format!("127.0.0.1:{forwarded}").parse().unwrap();
+    let echoed = tokio::task::spawn_blocking(move || round_trip(direct, b"direct")).await.unwrap().unwrap();
+    assert_eq!(echoed, b"direct");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_naming_another_host_is_refused_before_it_reaches_the_service() {
     let (_a, _b, mut ca, mut cb, id_a, id_b) = pair_two().await;

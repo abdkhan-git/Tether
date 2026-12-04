@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-port-reshare"
+description = "Enables the port_reshare command without any pre-configured scope."
+commands.allow = ["port_reshare"]
+
+[[permission]]
+identifier = "deny-port-reshare"
+description = "Denies the port_reshare command without any pre-configured scope."
+commands.deny = ["port_reshare"]

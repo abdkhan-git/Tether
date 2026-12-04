@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-port-open"
+description = "Enables the port_open command without any pre-configured scope."
+commands.allow = ["port_open"]
+
+[[permission]]
+identifier = "deny-port-open"
+description = "Denies the port_open command without any pre-configured scope."
+commands.deny = ["port_open"]

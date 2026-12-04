@@ -17,6 +17,7 @@ mod link;
 mod login;
 mod notes;
 mod notify;
+mod ports;
 mod shelf;
 mod tray;
 mod view;
@@ -280,6 +281,8 @@ enum Notice {
     JobAsk { from: tether_core::DeviceId, task: &'static str, preset: String },
     /// A job this device asked for ended, on `worker`.
     JobEnded { worker: tether_core::DeviceId, done: bool },
+    /// A port this device shares was paused: another program took it.
+    PortPaused { port: u16 },
 }
 
 /// Show a notification for `notice` if `notify` says so.
@@ -299,6 +302,7 @@ fn notify_event(app: &AppHandle, notice: Notice) {
             Notice::LowStorage { device, .. } => *device,
             Notice::JobAsk { from, .. } => *from,
             Notice::JobEnded { worker, .. } => *worker,
+            Notice::PortPaused { .. } => status.device,
         };
         let from = match link.call(Request::Devices, true).await {
             Ok(Reply::Devices(list)) => list.into_iter().find(|d| d.id == sender).map(|d| d.name),
@@ -315,6 +319,7 @@ fn notify_event(app: &AppHandle, notice: Notice) {
             Notice::LowStorage { device, free, total } => notify::for_low_storage(*device, *free, *total, &cx),
             Notice::JobAsk { task, preset, .. } => notify::for_job_ask(task, preset, &cx),
             Notice::JobEnded { done, .. } => notify::for_job_ended(*done, &cx),
+            Notice::PortPaused { port } => notify::for_port_paused(*port, &cx),
         };
         let Some((title, body)) = shown else { return };
         if !settings.throttle.lock().map(|mut t| t.allow(std::time::Instant::now())).unwrap_or(false) {
@@ -323,6 +328,18 @@ fn notify_event(app: &AppHandle, notice: Notice) {
         use tauri_plugin_notification::NotificationExt;
         if let Err(e) = app.notification().builder().title(title).body(body).show() {
             warn!(error = %e, "could not show a notification");
+        }
+    });
+}
+
+/// Shared ports changed: notify for each share that has just been paused.
+fn ports_paused(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let link = app.state::<Arc<Link>>().inner().clone();
+        let Ok(Reply::Ports(p)) = link.call(Request::Ports, true).await else { return };
+        for port in app.state::<ports::Paused>().newly(&ports::ports_view(p)) {
+            notify_event(&app, Notice::PortPaused { port });
         }
     });
 }
@@ -609,6 +626,7 @@ fn main() {
         .manage(Shortcuts(std::sync::Mutex::new(Vec::new())))
         .manage(shelf::Saved::default())
         .manage(shelf::Staged::default())
+        .manage(ports::Paused::default())
         .manage(LoginEntry(login::entry(&profile)))
         .manage(AppSettings {
             profile: profile.clone(),
@@ -656,6 +674,13 @@ fn main() {
             jobs::grant_set,
             jobs::tool_find,
             jobs::tool_pick,
+            ports::ports,
+            ports::port_check,
+            ports::port_share,
+            ports::port_stop,
+            ports::port_listen,
+            ports::port_reshare,
+            ports::port_open,
             copy_here,
             palette_shortcut,
             scratchpad_shortcut,
@@ -711,6 +736,9 @@ fn main() {
                     if let tether_ipc::Event::JobEnded { worker, outcome, .. } = &event {
                         let done = matches!(outcome, tether_core::compute::Outcome::Done { .. });
                         notify_event(&events_to, Notice::JobEnded { worker: *worker, done });
+                    }
+                    if matches!(event, tether_ipc::Event::PortsChanged) {
+                        ports_paused(&events_to);
                     }
                     let for_scratchpad = notes::for_scratchpad(&event);
                     let for_shelf = shelf::for_shelf_window(&event);

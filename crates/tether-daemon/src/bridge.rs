@@ -592,7 +592,10 @@ impl Ctx {
                 let why = match other {
                     Some(Answer::ProgramChanged) => "paused on the other device: another program took the port",
                     Some(Answer::NoListener) => "nothing listens on that port on the other device",
-                    Some(Answer::NotShared | Answer::NotMember | Answer::NotShareable) => "no longer shared",
+                    Some(Answer::NotShareable) => {
+                        "the other device cannot share that port: it is one Tether forwards there from another device"
+                    }
+                    Some(Answer::NotShared | Answer::NotMember) => "no longer shared",
                     _ => "refused by the other device",
                 };
                 self.bridge.lock().notes.insert((on, port), why.to_string());
@@ -737,7 +740,16 @@ impl Ctx {
         let Some(tcp) = dial(port).await else { return refuse(send, Answer::NoListener).await };
         let (local, remote) = (tcp.local_addr()?, tcp.peer_addr()?);
         let other = tokio::task::spawn_blocking(move || tether_os::net::loopback_peer(local, remote)).await?;
-        if let Err(a) = self.check_program(port, other.ok().and_then(|p| p.exe)) {
+        let exe = other.ok().and_then(|p| p.exe);
+        // A port Tether itself listens on (another device's port forwarded
+        // here) is never passed on: that would hand a service to devices its
+        // owner never chose, or loop a connection through Tether (found in
+        // the release-app check, with both daemons on one machine).
+        if exe.as_ref().is_some_and(|e| std::env::current_exe().is_ok_and(|me| tether_os::net::same_file(e, &me))) {
+            warn!(port, "refused: that port is one Tether itself forwards; it cannot be shared on");
+            return refuse(send, Answer::NotShareable).await;
+        }
+        if let Err(a) = self.check_program(port, exe) {
             return refuse(send, a).await;
         }
         let allowed = move |b: &Inner| b.shares.may_open(me, peer, port).is_ok() && !b.saved.paused.contains(&port);

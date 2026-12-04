@@ -61,6 +61,13 @@
     "allow-grants",
     "allow-grant-set",
     "allow-tool-find",
-    "allow-tool-pick"
+    "allow-tool-pick",
+    "allow-ports",
+    "allow-port-check",
+    "allow-port-share",
+    "allow-port-stop",
+    "allow-port-listen",
+    "allow-port-reshare",
+    "allow-port-open"
   ]
 }

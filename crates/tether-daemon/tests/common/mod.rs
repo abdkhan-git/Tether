@@ -223,6 +223,16 @@ impl Daemon {
     }
 }
 
+impl Daemon {
+    /// Kill it and wait until the process has really gone (on Windows a kill
+    /// is only a request: handles, like a folder marker, stay held until the
+    /// process has exited).
+    pub fn kill_and_wait(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();

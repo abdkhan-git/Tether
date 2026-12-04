@@ -307,8 +307,10 @@ async fn a_killed_ephemeral_daemons_folder_is_swept_and_a_running_ones_is_not() 
     client(&ctl_running).await;
     assert_eq!(ephemeral_folders(&ctl_killed.profile).len(), 1);
     assert_eq!(ephemeral_folders(&ctl_running.profile).len(), 1);
-    drop(killed); // the harness kills the process: no clean shutdown
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Killed, no clean shutdown; and gone for good before the next one starts
+    // (a kill is only a request on Windows: under load, a fixed wait was not
+    // always enough, and the marker was still held when the sweep looked).
+    killed.kill_and_wait();
     assert_eq!(ephemeral_folders(&ctl_killed.profile).len(), 1, "a killed daemon leaves its folder");
 
     // The next ephemeral daemon to start sweeps it, and leaves the running one's.

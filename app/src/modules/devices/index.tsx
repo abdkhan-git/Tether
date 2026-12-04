@@ -11,6 +11,7 @@ import { Modal } from "@/components/Modal";
 import { Icon, icons } from "@/components/Icon";
 import { Button, Card, Chip, ConnectionBadge, DeviceGlyph, EmptyState, IconButton, PageHeader, Panel, PrimaryAction, SectionLabel, useColors } from "@/components/ui";
 import { ComputeOnCard } from "@/components/Compute";
+import { PortsOnCard } from "@/components/Ports";
 import type { TetherModule } from "../types";
 import { Sparkline, SyncDetails, useLatencyHistory } from "./sync-details";
 
@@ -174,6 +175,7 @@ function DeviceCard({ d, onRevoke, rtts }: { d: Device; onRevoke: (d: Device) =>
         ) : null}
 
         <ComputeOnCard d={d} />
+        <PortsOnCard d={d} />
 
         <div className="mt-5 flex items-center justify-between border-t border-border pt-4">
           <ConnectionBadge connection={d.connection} />

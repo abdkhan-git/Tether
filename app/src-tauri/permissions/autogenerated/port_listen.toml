@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-port-listen"
+description = "Enables the port_listen command without any pre-configured scope."
+commands.allow = ["port_listen"]
+
+[[permission]]
+identifier = "deny-port-listen"
+description = "Denies the port_listen command without any pre-configured scope."
+commands.deny = ["port_listen"]
