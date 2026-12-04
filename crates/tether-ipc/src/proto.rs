@@ -14,7 +14,7 @@ use tether_core::shelf::ShelfKind;
 use tether_core::{Delta, DeviceId, NoteRef, NoteRevision, Timestamp};
 
 /// Bumped on any change to the messages below; both ends must match.
-pub const PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = 14;
 /// Largest request a client may send (a paste that fills a note: 256 KiB of text).
 pub const MAX_REQUEST_BYTES: usize = 320 << 10;
 /// Largest reply or event the daemon sends (one clipboard item can be 1 MiB).
@@ -223,8 +223,75 @@ pub enum Request {
         task: TaskKind,
         allowed: bool,
     },
+    /// The localhost bridge (F3): ports this device shares, and ports others
+    /// share with it.
+    Ports,
+    /// Share this device's TCP `port` with exactly the devices in `to` (others
+    /// that had it lose it), with an optional label. A port that gives control
+    /// of the machine needs `confirm` (the second "Yes, share it").
+    PortShare {
+        port: u16,
+        label: Option<String>,
+        to: Vec<DeviceId>,
+        confirm: bool,
+    },
+    /// Stop sharing `port` with every device.
+    PortStop {
+        port: u16,
+    },
+    /// Listen here for the port `on` shares with this device, or stop.
+    PortListen {
+        on: DeviceId,
+        port: u16,
+        enabled: bool,
+    },
+    /// "Share again": a share paused because another program took the port
+    /// takes whichever program listens there next.
+    PortReshare {
+        port: u16,
+    },
     /// Turn this connection into a stream of [`Event`]s.
     Subscribe,
+}
+
+/// A port this device shares (see [`Request::PortShare`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyPort {
+    pub port: u16,
+    pub label: Option<String>,
+    /// The devices that may reach it.
+    pub to: Vec<DeviceId>,
+    /// The program it is bound to (its full path), once one has been seen.
+    pub program: Option<String>,
+    /// Paused: another program took the port; "Share again" to allow it.
+    pub paused: bool,
+    /// Bridged connections open to it now.
+    pub open: u32,
+}
+
+/// A port another device shares with this one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TheirPort {
+    pub on: DeviceId,
+    pub port: u16,
+    pub label: Option<String>,
+    /// The switch on this device (on unless this device's user turned it off).
+    pub enabled: bool,
+    /// The local port it listens on here, while it does.
+    pub local_port: Option<u16>,
+    /// Bridged connections open through it now.
+    pub open: u32,
+    /// Why it is not listening, or why on another number, for the card.
+    pub note: Option<String>,
+}
+
+/// The bridge, as the Devices page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ports {
+    /// The bridge works on this system (its self-test passed); otherwise why not.
+    pub unavailable: Option<String>,
+    pub mine: Vec<MyPort>,
+    pub theirs: Vec<TheirPort>,
 }
 
 /// How this device's user answered a job's request.
@@ -393,6 +460,7 @@ pub enum Reply {
     Tasks(Tasks),
     Grants(Vec<(DeviceId, DeviceId, TaskKind)>),
     Granted,
+    Ports(Ports),
     Subscribed,
 }
 
@@ -592,6 +660,9 @@ pub enum Event {
     /// A job this device asked for has ended (its result, if any, is on the
     /// shelf and on its way here).
     JobEnded { job: JobRef, worker: DeviceId, outcome: Outcome },
+    /// Something about shared ports changed (a share, a listener, a pause, the
+    /// number of open connections): fetch `Ports` again.
+    PortsChanged,
     /// This subscriber fell behind and missed events; refresh everything.
     Lagged { missed: u64 },
 }

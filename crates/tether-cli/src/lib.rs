@@ -94,6 +94,40 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<TasksCmd>,
     },
+    /// Localhost bridge: share this device's ports, and see ports shared with it.
+    Ports {
+        #[command(subcommand)]
+        action: Option<PortsCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum PortsCmd {
+    /// List ports this device shares and ports shared with it (the default).
+    List,
+    /// Share this device's TCP PORT with your other devices (all of them,
+    /// or only those given with --to). Run it again to change who or the name.
+    Share {
+        port: u16,
+        /// A name for it, shown on every device (for example "Vite").
+        #[arg(long)]
+        name: Option<String>,
+        /// A device to share it with (the first characters of its id). Repeatable.
+        #[arg(long = "to")]
+        to: Vec<String>,
+        /// Share a port that gives control of this computer (RDP, debuggers ...).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Stop sharing PORT with every device.
+    Stop { port: u16 },
+    /// Listen here for PORT that DEVICE shares (the default once shared).
+    Listen { device: String, port: u16 },
+    /// Stop listening here for PORT that DEVICE shares.
+    Ignore { device: String, port: u16 },
+    /// Let a share paused because another program took the port bind to
+    /// whichever program listens there next.
+    Reshare { port: u16 },
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -199,6 +233,7 @@ pub async fn run<W: Write, R: BufRead>(command: Command, target: &Target, out: &
         Command::Shelf { action } => shelf_cmd(target, out, action.unwrap_or(ShelfCmd::List)).await,
         Command::Job { action } => job_cmd(target, out, action.unwrap_or(JobCmd::List)).await,
         Command::Tasks { action } => tasks_cmd(target, out, action.unwrap_or(TasksCmd::List)).await,
+        Command::Ports { action } => ports_cmd(target, out, action.unwrap_or(PortsCmd::List)).await,
     }
 }
 
@@ -580,6 +615,75 @@ async fn tasks_cmd<W: Write>(target: &Target, out: &mut W, action: TasksCmd) -> 
     Ok(())
 }
 
+async fn ports_cmd<W: Write>(target: &Target, out: &mut W, action: PortsCmd) -> Result<()> {
+    let mut c = target.connect().await?;
+    let list = devices(&mut c).await?;
+    let names = names(&list);
+    let request = match action {
+        PortsCmd::List => Request::Ports,
+        PortsCmd::Share { port, name, to, yes } => {
+            let to: Vec<DeviceId> = if to.is_empty() {
+                list.iter()
+                    .filter(|d| matches!(d.state, DeviceState::Connected | DeviceState::Offline))
+                    .map(|d| d.id)
+                    .collect()
+            } else {
+                to.iter().map(|t| find_device(&list, t).map(|d| d.id)).collect::<Result<_>>()?
+            };
+            if to.is_empty() {
+                bail!("there is no other device to share it with; pair one first");
+            }
+            Request::PortShare { port, label: name, to, confirm: yes }
+        }
+        PortsCmd::Stop { port } => Request::PortStop { port },
+        PortsCmd::Listen { device, port } => {
+            Request::PortListen { on: find_device(&list, &device)?.id, port, enabled: true }
+        }
+        PortsCmd::Ignore { device, port } => {
+            Request::PortListen { on: find_device(&list, &device)?.id, port, enabled: false }
+        }
+        PortsCmd::Reshare { port } => Request::PortReshare { port },
+    };
+    let ports = match c.request(&request).await? {
+        Reply::Ports(p) => p,
+        r => return Err(unexpected(r)),
+    };
+    if let Some(why) = &ports.unavailable {
+        writeln!(out, "The localhost bridge is off on this computer: {}", safe(why, false))?;
+    }
+    let label = |l: &Option<String>| l.as_deref().map(|l| format!(" {}", safe(l, false))).unwrap_or_default();
+    if ports.mine.is_empty() {
+        writeln!(out, "This device shares no ports. Share one with `tether ports share 3000`.")?;
+    } else {
+        writeln!(out, "Shared from this device:")?;
+        for p in &ports.mine {
+            let to: Vec<String> = p.to.iter().map(|d| who(&names, d)).collect();
+            let program = p.program.as_deref().map(|p| format!(", {}", safe(p, false))).unwrap_or_default();
+            writeln!(out, "  {}{} -> {} ({} open{program})", p.port, label(&p.label), to.join(", "), p.open)?;
+            if p.paused {
+                writeln!(
+                    out,
+                    "    paused: another program took the port. `tether ports reshare {}` lets the new one through",
+                    p.port
+                )?;
+            }
+        }
+    }
+    for p in &ports.theirs {
+        let from = who(&names, &p.on);
+        let here = match (p.enabled, p.local_port) {
+            (false, _) => "not listened for here".to_string(),
+            (true, Some(local)) => format!("localhost:{local} here ({} open)", p.open),
+            (true, None) => "not listening yet".to_string(),
+        };
+        writeln!(out, "  {from}'s {}{} -> {here}", p.port, label(&p.label))?;
+        if let Some(note) = &p.note {
+            writeln!(out, "    {}", safe(note, false))?;
+        }
+    }
+    Ok(())
+}
+
 /// "3 days", "5 h", "12 min" until `at_ms`.
 fn until(at_ms: u64, now_ms: u64) -> String {
     let s = at_ms.saturating_sub(now_ms) / 1000;
@@ -761,7 +865,8 @@ async fn watch_cmd<W: Write>(target: &Target, out: &mut W, count: Option<u32>) -
             | Event::ShelfChanged
             | Event::ShelfProgress { .. }
             | Event::JobsChanged
-            | Event::JobProgress { .. } => {}
+            | Event::JobProgress { .. }
+            | Event::PortsChanged => {}
             Event::JobAsk { job, from, preset, input_name, size } => writeln!(
                 out,
                 "{} asks to run {} on {} ({}) here. Answer with `tether job allow {id}` (add --always to stop asking) or `tether job deny {id}`.",

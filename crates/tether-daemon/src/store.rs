@@ -185,6 +185,8 @@ pub struct Loaded {
     pub wake_book: Option<Vec<u8>>,
     /// Compute: the job types offered and the jobs started here (`jobs.rs`).
     pub jobs: Option<Vec<u8>>,
+    /// The bridge's local settings (`bridge.rs`).
+    pub bridge: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -214,7 +216,8 @@ impl Store {
         };
         let wake_book = store.load_meta("wake")?;
         let jobs = store.load_meta("jobs")?;
-        Ok(Loaded { store, root, ops, dropped, imported, set_aside, paused, wake_book, jobs })
+        let bridge = store.load_meta("bridge")?;
+        Ok(Loaded { store, root, ops, dropped, imported, set_aside, paused, wake_book, jobs, bridge })
     }
 
     /// A sealed value from `meta`, if there is one that opens.
@@ -248,6 +251,21 @@ impl Store {
                 [sealed],
             )
             .context("saving the jobs started here")?;
+        Ok(())
+    }
+
+    /// Save the bridge's local settings: the program each shared port is bound
+    /// to, shares paused because another program took the port, and the
+    /// ports this device's user chose not to listen for.
+    pub fn set_bridge(&mut self, bytes: &[u8]) -> Result<()> {
+        let sealed = self.sealer.seal(Slot::Meta("bridge"), bytes)?;
+        self.conn
+            .execute(
+                "INSERT INTO meta (name, sealed) VALUES ('bridge', ?1)
+                 ON CONFLICT (name) DO UPDATE SET sealed = excluded.sealed",
+                [sealed],
+            )
+            .context("saving the bridge's settings")?;
         Ok(())
     }
 

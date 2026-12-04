@@ -42,19 +42,19 @@ const MAX_REQUESTS_PER_SECOND: u32 = 64;
 const BLOB_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Counts events in one-second windows.
-struct Budget {
+pub(crate) struct Budget {
     start: Instant,
     used: u32,
     max: u32,
 }
 
 impl Budget {
-    fn new(max: u32) -> Self {
+    pub(crate) fn new(max: u32) -> Self {
         Self { start: Instant::now(), used: 0, max }
     }
 
     /// Count one; false once more than `max` happened this second.
-    fn take(&mut self) -> bool {
+    pub(crate) fn take(&mut self) -> bool {
         if self.start.elapsed() >= Duration::from_secs(1) {
             (self.start, self.used) = (Instant::now(), 0);
         }
@@ -108,6 +108,16 @@ async fn on_incoming(ctx: Ctx, endpoint: Endpoint, conn: Connection) {
         conn.close(1u32.into(), b"no device key");
         return;
     };
+    // The bridge's own connection: bridged streams only, never sync or pairing.
+    if tls::alpn_of(&conn).as_deref() == Some(tether_core::bridge::ALPN) {
+        if ctx.is_trusted(peer) {
+            debug!(%peer, "accepted a bridge connection");
+            crate::bridge::serve_connection(ctx, conn, peer).await;
+        } else {
+            conn.close(1u32.into(), b"not trusted");
+        }
+        return;
+    }
     if ctx.is_trusted(peer) {
         info!(%peer, addr = %conn.remote_address(), "accepted connection");
         run_session(ctx, endpoint, conn, peer).await;
@@ -142,6 +152,7 @@ async fn run_session(ctx: Ctx, _endpoint: Endpoint, conn: Connection, peer: teth
         old.close(0u32.into(), b"replaced");
     }
     ctx.emit(tether_ipc::Event::DevicesChanged);
+    ctx.bridge.wake.notify_one(); // ports it shares with us can be listened for now
 
     // Heartbeats both ways, for as long as the connection lasts (pulse.rs).
     tokio::spawn(crate::pulse::beat_loop(ctx.clone(), conn.clone()));
@@ -190,6 +201,7 @@ async fn run_session(ctx: Ctx, _endpoint: Endpoint, conn: Connection, peer: teth
     if removed {
         ctx.pulse_gone(peer);
         ctx.emit(tether_ipc::Event::DevicesChanged);
+        ctx.bridge.wake.notify_one(); // stop listening for its ports
     }
 }
 

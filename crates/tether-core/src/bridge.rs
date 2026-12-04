@@ -165,10 +165,202 @@ impl Shares {
     }
 }
 
+/// The bridge connection's ALPN: a QUIC connection used only for bridged
+/// streams, never for sync.
+pub const ALPN: &[u8] = b"tether-bridge/1";
+/// First byte of a stream header.
+pub const STREAM_VERSION: u8 = 1;
+/// Second byte: what is carried. Only TCP for now.
+pub const KIND_TCP: u8 = 0;
+
+/// The header that opens a bridged stream: version, kind, port (big-endian).
+pub fn header(port: u16) -> [u8; 4] {
+    let [hi, lo] = port.to_be_bytes();
+    [STREAM_VERSION, KIND_TCP, hi, lo]
+}
+
+/// The port a stream header asks for, if it is a header this version speaks.
+pub fn parse_header(h: [u8; 4]) -> Option<u16> {
+    (h[0] == STREAM_VERSION && h[1] == KIND_TCP).then(|| u16::from_be_bytes([h[2], h[3]]))
+}
+
+/// The one byte that answers a stream header. After `Open` the stream is a pipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Answer {
+    Open = 0,
+    NotShared = 1,
+    NotMember = 2,
+    NotShareable = 3,
+    /// A different program holds the port now; the share is paused.
+    ProgramChanged = 4,
+    /// Nothing listens on the port on the sharing device.
+    NoListener = 5,
+    /// Too many bridged connections, or a malformed header.
+    Busy = 6,
+}
+
+impl Answer {
+    pub fn from_byte(b: u8) -> Option<Answer> {
+        Some(match b {
+            0 => Answer::Open,
+            1 => Answer::NotShared,
+            2 => Answer::NotMember,
+            3 => Answer::NotShareable,
+            4 => Answer::ProgramChanged,
+            5 => Answer::NoListener,
+            6 => Answer::Busy,
+            _ => return None,
+        })
+    }
+}
+
+impl From<Refuse> for Answer {
+    fn from(r: Refuse) -> Answer {
+        match r {
+            Refuse::NotShareable => Answer::NotShareable,
+            Refuse::NotMember => Answer::NotMember,
+            Refuse::NotShared => Answer::NotShared,
+        }
+    }
+}
+
+/// Most bytes read from a new local connection to judge its `Host` header.
+pub const MAX_PEEK: usize = 8192;
+
+/// What the first bytes of a new local connection say about DNS rebinding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostCheck {
+    /// Not enough bytes yet to tell.
+    NeedMore,
+    /// Not an HTTP/1.x request: a browser cannot send it, so it passes.
+    NotHttp,
+    /// An HTTP request addressed to this machine by a loopback name.
+    Local,
+    /// An HTTP request addressed to another name (a rebinding page), with no
+    /// `Host`, with several, or with headers past [`MAX_PEEK`]: refused.
+    Foreign,
+}
+
+const METHODS: [&str; 9] = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE"];
+
+/// Judge the first bytes of a connection to a forwarded port. A web page the
+/// user visits can make the browser connect to `localhost:3000` under the
+/// page's own name (DNS rebinding); every such request carries that name in
+/// `Host`. Only loopback names pass: `localhost`, `*.localhost`, `127.0.0.1`
+/// and `[::1]`, any port.
+pub fn check_host(bytes: &[u8]) -> HostCheck {
+    let longest = METHODS.iter().map(|m| m.len()).max().unwrap_or(0);
+    let token_end = bytes.iter().position(|b| *b == b' ');
+    let token = &bytes[..token_end.unwrap_or(bytes.len())];
+    if !token.iter().all(u8::is_ascii_uppercase) || token.len() > longest {
+        return HostCheck::NotHttp;
+    }
+    let Some(_) = token_end else {
+        // An uppercase word with no space yet: wait, unless it cannot be a method.
+        let prefix = METHODS.iter().any(|m| m.as_bytes().starts_with(token));
+        return if prefix { HostCheck::NeedMore } else { HostCheck::NotHttp };
+    };
+    if !METHODS.iter().any(|m| m.as_bytes() == token) {
+        return HostCheck::NotHttp;
+    }
+    let Some(end) = find(bytes, b"\r\n\r\n") else {
+        return if bytes.len() >= MAX_PEEK { HostCheck::Foreign } else { HostCheck::NeedMore };
+    };
+    if end > MAX_PEEK {
+        return HostCheck::Foreign;
+    }
+    let Ok(head) = std::str::from_utf8(&bytes[..end]) else { return HostCheck::Foreign };
+    let hosts: Vec<&str> = head
+        .split("\r\n")
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.trim())
+        .collect();
+    match hosts.as_slice() {
+        [one] if local_name(one) => HostCheck::Local,
+        _ => HostCheck::Foreign,
+    }
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// `localhost:3000`, `app.localhost`, `127.0.0.1:5173`, `[::1]:8080`.
+fn local_name(host: &str) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((inside, port)) if port.is_empty() || port.starts_with(':') => return inside == "::1",
+            _ => return false,
+        }
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    let name = name.to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{DeviceKey, Op, OpKind};
+
+    #[test]
+    fn headers_round_trip_and_answers_decode() {
+        for port in [1024, 3000, u16::MAX] {
+            assert_eq!(parse_header(header(port)), Some(port));
+        }
+        assert_eq!(parse_header([2, 0, 0x0B, 0xB8]), None, "another version");
+        assert_eq!(parse_header([1, 1, 0x0B, 0xB8]), None, "another kind");
+        for b in 0..=6 {
+            assert_eq!(Answer::from_byte(b).map(|a| a as u8), Some(b));
+        }
+        assert_eq!(Answer::from_byte(7), None);
+    }
+
+    #[test]
+    fn only_requests_to_loopback_names_pass_the_host_check() {
+        let req = |host: &str| format!("GET / HTTP/1.1\r\nHost: {host}\r\nAccept: */*\r\n\r\n").into_bytes();
+        for ok in ["localhost:3000", "LOCALHOST", "app.localhost:5173", "127.0.0.1:8080", "[::1]:3000", "[::1]"] {
+            assert_eq!(check_host(&req(ok)), HostCheck::Local, "{ok}");
+        }
+        for bad in [
+            "evil.example",
+            "evil.example:3000",
+            "127.0.0.1.evil.example",
+            "localhost.evil.example",
+            "[::2]:3000",
+            "192.168.1.5:3000",
+            "[::1]x",
+            "",
+        ] {
+            assert_eq!(check_host(&req(bad)), HostCheck::Foreign, "{bad}");
+        }
+        // No Host, or two of them.
+        assert_eq!(check_host(b"GET / HTTP/1.0\r\n\r\n"), HostCheck::Foreign);
+        let two = b"GET / HTTP/1.1\r\nHost: localhost\r\nhost: evil.example\r\n\r\n";
+        assert_eq!(check_host(two), HostCheck::Foreign);
+        // WebSocket upgrades are requests too.
+        let ws = b"GET /hmr HTTP/1.1\r\nHost: evil.example\r\nUpgrade: websocket\r\n\r\n";
+        assert_eq!(check_host(ws), HostCheck::Foreign);
+    }
+
+    #[test]
+    fn the_host_check_waits_for_whole_headers_and_lets_other_protocols_through() {
+        assert_eq!(check_host(b""), HostCheck::NeedMore);
+        assert_eq!(check_host(b"GE"), HostCheck::NeedMore);
+        assert_eq!(check_host(b"GET / HTTP/1.1\r\nHost: localhost"), HostCheck::NeedMore);
+        assert_eq!(check_host(&[0x16, 0x03, 0x01, 0x02, 0x00]), HostCheck::NotHttp, "a TLS hello");
+        assert_eq!(check_host(b"PRI * HTTP/2.0\r\n"), HostCheck::NotHttp);
+        assert_eq!(check_host(b"SSH-2.0-OpenSSH\r\n"), HostCheck::NotHttp);
+        assert_eq!(check_host(b"XYZ"), HostCheck::NotHttp, "not the start of any method");
+        // Headers that never end within the limit are refused.
+        let mut long = b"GET / HTTP/1.1\r\nX: ".to_vec();
+        long.resize(MAX_PEEK, b'a');
+        assert_eq!(check_host(&long), HostCheck::Foreign);
+    }
 
     #[test]
     fn labels_are_cleaned_and_bounded() {

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod bridge;
 mod chunks;
 mod control;
 mod ctx;
@@ -128,6 +129,7 @@ async fn daemon() -> Result<()> {
     let paused = loaded.as_ref().is_some_and(|l| l.paused);
     let wake_book = loaded.as_ref().and_then(|l| l.wake_book.clone());
     let jobs_saved = loaded.as_ref().and_then(|l| l.jobs.clone());
+    let bridge_saved = loaded.as_ref().and_then(|l| l.bridge.clone());
     let store = match loaded {
         Some(l) => {
             if let Some(aside) = &l.set_aside {
@@ -237,6 +239,15 @@ async fn daemon() -> Result<()> {
     ctx.shelf_changed(); // what may be served, from the log as loaded
     tokio::spawn(shelf::shelf_loop(ctx.clone()));
     tokio::spawn(jobs::jobs_loop(ctx.clone()));
+    // The localhost bridge: its self-test (a real loopback connection) decides
+    // whether it runs here at all.
+    if let Some(saved) = bridge_saved {
+        ctx.bridge.load(&saved);
+    }
+    let unavailable = tokio::task::spawn_blocking(bridge::self_test).await?;
+    ctx.bridge.start(endpoint.clone(), unavailable);
+    ctx.ports_changed(); // shares, from the log as loaded
+    tokio::spawn(bridge::bridge_loop(ctx.clone()));
     tokio::spawn(net::reconnect_loop(ctx.clone(), endpoint.clone(), args.peer.clone()));
     let _mdns = if args.no_mdns { None } else { Some(discovery::start(ctx.clone(), port)?) };
 

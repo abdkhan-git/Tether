@@ -12,7 +12,8 @@ use socket2::{Domain, Protocol, Socket, Type};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
-    MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, TCP_TABLE_OWNER_PID_CONNECTIONS, TCP_TABLE_OWNER_PID_LISTENER,
+    MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LAST_ACK, MIB_TCP_STATE_LISTEN, TCP_TABLE_OWNER_PID_CONNECTIONS,
+    TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows_sys::Win32::Networking::WinSock::{setsockopt, AF_INET, AF_INET6, SOCKET, SOL_SOCKET, SO_EXCLUSIVEADDRUSE};
 use windows_sys::Win32::Security::TOKEN_QUERY;
@@ -26,7 +27,13 @@ use crate::local::windows::{current_user_sid, token_user_sid};
 /// Times the table is fetched again when it grew between asking its size and
 /// reading it.
 const TABLE_TRIES: usize = 5;
-const ESTABLISHED: u32 = MIB_TCP_STATE_ESTAB as u32;
+/// A connection still owned by its process: established, or closing in either
+/// direction (a client that sent its request and half-closed at once is in
+/// FIN_WAIT by the time it is looked up). Not listening, not TIME_WAIT (whose
+/// owner is gone).
+fn owned(state: u32) -> bool {
+    (MIB_TCP_STATE_ESTAB as u32..=MIB_TCP_STATE_LAST_ACK as u32).contains(&state)
+}
 const LISTENING: u32 = MIB_TCP_STATE_LISTEN as u32;
 
 /// One TCP socket from the table: its two ends, its state and its owner.
@@ -57,7 +64,7 @@ pub(super) fn peer(local: SocketAddr, remote: SocketAddr) -> io::Result<Peer> {
     let find = || -> io::Result<u32> {
         rows(local.is_ipv6(), false)?
             .into_iter()
-            .find(|r| r.state == ESTABLISHED && r.local == remote && r.remote == local)
+            .find(|r| owned(r.state) && r.local == remote && r.remote == local)
             .map(|r| r.pid)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such connection"))
     };

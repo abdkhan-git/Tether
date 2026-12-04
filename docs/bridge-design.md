@@ -49,7 +49,7 @@ A second QUIC connection to the peer, used only for bridged streams, opened on f
 
 ## On the sharing device (the desktop)
 
-1. **Share** (Devices, this device's card, "Share a port…"; `tether ports share 3000 --name vite --to laptop`): port 1024 to 65535; the devices (all ticked); an optional label. Refused: the daemon's own QUIC port. Needs a second "Yes, share it": ports that give control of the machine (3389 RDP, 5900 to 5903 VNC, 5985 and 5986 WinRM, 2375 and 2376 Docker, 9222 and 9229 browser and Node debuggers, 5037 adb), with the reason shown ("Anyone with this port can run programs on this PC"). The daemon signs one `Grant` per ticked device and a `PortLabel`.
+1. **Share** (Devices, this device's card, "Share a port…"; `tether ports share 3000 --name vite --to laptop`): port 1024 to 65535; the devices (all ticked); an optional label. (No rule for the daemon's own port: QUIC is UDP, the bridge shares TCP, so the same number is a different socket.) Needs a second "Yes, share it": ports that give control of the machine (3389 RDP, 5900 to 5903 VNC, 5985 and 5986 WinRM, 2375 and 2376 Docker, 9222 and 9229 browser and Node debuggers, 5037 adb), with the reason shown ("Anyone with this port can run programs on this PC"). The daemon signs one `Grant` per ticked device and a `PortLabel`.
 2. **A connection arrives:** `may_open`, then the connection limits, then dial `127.0.0.1:port` and, if refused, `[::1]:port` (Node 17+ and some dev servers listen on `::1` only) with a 3 s timeout. Never any other address.
 3. **Check the program** on the other end of the new TCP connection (below). If it is not the share's program, close it and answer `ProgramChanged`.
 4. **Pipe** until either side closes.
@@ -120,6 +120,19 @@ A bridge model in `tether-sim`. Devices share and stop sharing ports with chosen
   - A socket may be bound to `0.0.0.0:port` over our `127.0.0.1:port`, even an exclusive one, and listen; loopback connections still reach ours, the more specific listener (tested).
   - **The reverse is the real risk:** Windows lets `127.0.0.1:port` be bound over another program's `0.0.0.0:port` or `[::]:port` listener, which then silently loses its loopback connections to us. So `bind_loopback` now refuses a port that any socket listens on, on any address of either family (`AddrInUse`), and the listening side falls back to a port the OS picks. A program that starts listening between the check and the bind gets only non-loopback connections, never ours.
 
+### As built (milestone 3, the daemon, 2026-12-04)
+
+- `tetherd`'s `bridge.rs`: the sharing side (`serve_connection`, `serve_stream`: header, `may_open`, loopback dial, the program check, then the pipe), the listening side (`bridge_loop` reconciles listeners from `Shares::shared_with`; `serve_local`: same-user check, a stream on the bridge connection, then the pipe with the `Host` check), and `ports_changed` (resolve shares again; reset every open bridged connection no longer allowed; close bridge connections to devices no longer trusted). Its own lock, never nested with the state lock. Settings (bound programs, paused shares, switches turned off) are sealed in the store (`meta 'bridge'`).
+- **When shares are resolved again:** after any applied batch with a `Grant` or `PortLabel`, and on every membership change, which all go through `refresh_gate`, including local pairing, joining and revoking. The trigger is what arrived, never a count of operations (milestone 1's finding).
+- **The bridge connection:** ALPN `tether-bridge/1` on the same endpoint and the same mutual TLS; the server advertises both ALPNs and routes by the one agreed. The dialling side's limits are its own (128 streams, 1 MiB per stream, 16 MiB in all); the accepting side raises its stream limit to 128 after the handshake, but its per-stream window stays the endpoint's (about 4 MiB), because quinn sets that per endpoint. Either way a stall fills only the bridge connection's windows, never sync's.
+- **The pipe:** 64 KiB buffers each way, QUIC flow control as backpressure; FIN to finish and finish to shutdown (half-close works); an error, a reset or a withdrawal resets both sides, the TCP side with an abortive close (`set_zero_linger`, an RST). With the `Host` check, the program's bytes are held until `check_host` passes them; the stream is opened first, so protocols whose server speaks first still work.
+- Control protocol v14: `Ports`, `PortShare { port, label, to, confirm }`, `PortStop`, `PortListen`, `PortReshare`; reply `Ports`; event `PortsChanged` (not sent for each connection opening or closing; the counts are read when the page fetches). CLI: `tether ports [list|share PORT [--name] [--to ID]... [--yes]|stop|listen ID PORT|ignore ID PORT|reshare PORT]`; without `--to`, every other active device.
+- **Debug builds only:** `TETHER_TEST_FORCE_LISTEN=<device>:<port>` makes a daemon listen for a port whatever the log says, and keep those connections open on withdrawal, as a compromised device would. Tests use it to prove the sharing side refuses and resets by itself. Release builds have no such switch.
+- **Found while building it:**
+  - **A client that half-closes at once was dropped.** The lookup accepted only ESTABLISHED; a program that sends its request and shuts its sending side is already in FIN_WAIT when it is looked up. It now accepts every state in which the connection still has an owner (established through closing; never TIME_WAIT or listening). Regression test in `tether-os`.
+  - **After pairing, the inviter refused the new device as "not a member"** until the next grant arrived, because a local membership change never passed through `apply`. Shares are now resolved again in `refresh_gate`.
+  - **One mutation survived at first:** removing the sharing side's reset on withdrawal, because the honest listening side resets too. A test where the listening side plays a compromised device now catches it.
+
 ## Tests for the rest (daemon, `tether-os`)
 
 - **Byte for byte:** random sizes from 0 to 64 MiB through the bridge to an echo server, both directions at once; half-close (the client shuts its sending side and still reads the whole reply); a reset on either end resets the other; 128 connections at once, the 129th waits for a slot.
@@ -184,7 +197,7 @@ Mitigations:
     checked after connecting (no gap); a different program pauses the share until the
     user shares again.
   - Ports below 1024 refused; control ports (RDP, VNC, WinRM, Docker, debuggers, adb) need
-    a second confirmation with the reason shown; the daemon's own port refused.
+    a second confirmation with the reason shown.
   - The bridge has its own QUIC connection, so its flow control cannot stall sync; bounded
     streams, windows and rates; no content logged.
   - Main-window-only commands in the app; every port, id and device checked in Rust; Open

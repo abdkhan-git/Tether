@@ -93,10 +93,16 @@ impl Daemon {
 
     /// Start a daemon with its local control channel open.
     pub fn with_control(name: &str) -> (Self, Control) {
+        Self::with_control_env(name, &[])
+    }
+
+    /// As `with_control`, with extra environment variables for the daemon.
+    pub fn with_control_env(name: &str, env: &[(&str, &str)]) -> (Self, Control) {
         let profile = unique_profile(name);
         let token = Token::generate().unwrap();
         let mut cmd = command(name, &["--profile", &profile]);
         cmd.env(tether_ipc::token::TOKEN_ENV, token.to_hex().as_str());
+        cmd.envs(env.iter().copied());
         let d = Self::spawn(cmd);
         let endpoint = Endpoint::for_profile(&profile).unwrap();
         (d, Control { profile, endpoint, token })

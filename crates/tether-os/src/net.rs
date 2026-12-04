@@ -108,6 +108,20 @@ pub fn bind_loopback(port: u16, v6: bool) -> io::Result<TcpListener> {
     if port != 0 && port_listened(port)? {
         return Err(io::Error::new(io::ErrorKind::AddrInUse, "another program listens on that port"));
     }
+    bind_unchecked(port, v6)
+}
+
+/// As [`bind_loopback`] on `127.0.0.1`, then also `[::1]` at the same number
+/// when it can be had (so `localhost` works whichever address a browser
+/// tries). The check runs once, before either bind.
+pub fn bind_loopback_both(port: u16) -> io::Result<(TcpListener, Option<TcpListener>)> {
+    let v4 = bind_loopback(port, false)?;
+    let actual = v4.local_addr()?.port();
+    let v6 = bind_unchecked(actual, true).ok();
+    Ok((v4, v6))
+}
+
+fn bind_unchecked(port: u16, v6: bool) -> io::Result<TcpListener> {
     let addr = if v6 {
         SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)
     } else {
@@ -157,6 +171,13 @@ mod procfs {
     /// TCP_ESTABLISHED and TCP_LISTEN in the kernel's `st` column.
     pub const ESTABLISHED: u8 = 1;
     pub const LISTEN: u8 = 0x0A;
+
+    /// A connection still owned by its process: established, or closing in
+    /// either direction (FIN_WAIT1 4, FIN_WAIT2 5, CLOSE_WAIT 8, LAST_ACK 9,
+    /// CLOSING 0B). Not TIME_WAIT (6), CLOSE (7), LISTEN or a handshake.
+    pub fn owned(state: u8) -> bool {
+        matches!(state, ESTABLISHED | 4 | 5 | 8 | 9 | 0x0B)
+    }
     /// Lines read at most, so a huge table cannot keep us busy.
     pub const MAX_LINES: usize = 1 << 20;
 

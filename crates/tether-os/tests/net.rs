@@ -125,6 +125,29 @@ fn a_port_another_program_listens_on_is_never_taken() {
     drop(theirs);
     let ours = bind_loopback(port, false).unwrap();
     assert_eq!(ours.local_addr().unwrap().port(), port);
+    drop(ours);
+    // Both families at one number, the check made once.
+    let (v4, v6) = tether_os::net::bind_loopback_both(port).unwrap();
+    assert_eq!(v4.local_addr().unwrap().port(), port);
+    assert_eq!(v6.expect("IPv6 loopback").local_addr().unwrap().port(), port);
+}
+
+/// A client that sends its request and half-closes at once is in FIN_WAIT by
+/// the time it is looked up (found by the bridge's end-to-end tests: the
+/// first version accepted only ESTABLISHED and dropped such clients).
+#[test]
+fn a_client_that_already_half_closed_is_still_found() {
+    if !supported() {
+        return;
+    }
+    let listener = bind_loopback(0, false).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    let server = accept(&listener);
+    std::thread::sleep(Duration::from_millis(50)); // let the FIN arrive
+    let peer = loopback_peer(server.local_addr().unwrap(), server.peer_addr().unwrap()).unwrap();
+    assert_eq!(peer.pid, Some(std::process::id()));
+    drop(client);
 }
 
 #[test]

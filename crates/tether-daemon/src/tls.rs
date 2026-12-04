@@ -292,13 +292,53 @@ pub fn server_config(id: &TlsIdentity, gate: SharedGate) -> Result<quinn::Server
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![id.cert.clone()], id.key.clone_key())?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    // The bridge's own connection is told apart by its ALPN (see `alpn_of`).
+    tls.alpn_protocols = vec![ALPN.to_vec(), tether_core::bridge::ALPN.to_vec()];
     let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     cfg.transport_config(transport());
     Ok(cfg)
 }
 
+/// The bridge connection's limits on the side that dials it (the side that
+/// listens for local programs, and receives most of the bytes): up to 128
+/// bridged connections, 1 MiB per stream, 16 MiB in all. Its own connection,
+/// so a bridged connection whose reader stalls can fill only these windows,
+/// never sync's. (The accepting side's per-stream window is the endpoint's;
+/// quinn sets it per endpoint, not per connection.)
+pub fn bridge_transport() -> Arc<TransportConfig> {
+    let mut t = TransportConfig::default();
+    t.keep_alive_interval(Some(Duration::from_secs(5)));
+    t.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(15_000))));
+    t.max_concurrent_bidi_streams(VarInt::from_u32(0)); // only this side opens streams
+    t.max_concurrent_uni_streams(VarInt::from_u32(0));
+    t.stream_receive_window(VarInt::from_u32(1 << 20));
+    t.receive_window(VarInt::from_u32(16 << 20));
+    t.send_window(16 << 20);
+    t.datagram_receive_buffer_size(None);
+    Arc::new(t)
+}
+
+/// A client configuration for the bridge connection to exactly `device`.
+pub fn bridge_client_config(id: &TlsIdentity, gate: SharedGate, device: DeviceId) -> Result<quinn::ClientConfig> {
+    client_config_with(id, gate, Expect::Device(device), tether_core::bridge::ALPN, bridge_transport())
+}
+
+/// The ALPN a connection agreed on.
+pub fn alpn_of(conn: &quinn::Connection) -> Option<Vec<u8>> {
+    conn.handshake_data()?.downcast::<quinn::crypto::rustls::HandshakeData>().ok()?.protocol
+}
+
 pub fn client_config(id: &TlsIdentity, gate: SharedGate, expect: Expect) -> Result<quinn::ClientConfig> {
+    client_config_with(id, gate, expect, ALPN, transport())
+}
+
+fn client_config_with(
+    id: &TlsIdentity,
+    gate: SharedGate,
+    expect: Expect,
+    alpn: &[u8],
+    transport: Arc<TransportConfig>,
+) -> Result<quinn::ClientConfig> {
     let provider = provider();
     let verifier = Arc::new(ServerVerifier { gate, provider: provider.clone(), expect });
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
@@ -306,9 +346,9 @@ pub fn client_config(id: &TlsIdentity, gate: SharedGate, expect: Expect) -> Resu
         .dangerous() // our verifier pins device keys instead of trusting a CA
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(vec![id.cert.clone()], id.key.clone_key())?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = vec![alpn.to_vec()];
     let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    cfg.transport_config(transport());
+    cfg.transport_config(transport);
     Ok(cfg)
 }
 

@@ -298,6 +298,8 @@ pub enum Event {
         worker: String,
         jobs: Vec<crate::jobs::StatusView>,
     },
+    /// Shared ports changed: fetch them again.
+    PortsChanged,
     Lagged,
 }
 
@@ -348,6 +350,9 @@ impl From<ipc::Event> for Event {
                 jobs: jobs.iter().map(crate::jobs::status_view).collect(),
             },
             ipc::Event::JobsChanged | ipc::Event::JobAsk { .. } | ipc::Event::JobEnded { .. } => Event::JobsChanged,
+            // The bridge: the page fetches the ports again (its screens come in
+            // F3 milestone 4).
+            ipc::Event::PortsChanged => Event::PortsChanged,
             ipc::Event::Lagged { .. } => Event::Lagged,
         }
     }

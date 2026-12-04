@@ -116,6 +116,9 @@ pub struct Ctx {
     pub shelf: Arc<Shelf>,
     /// Something about jobs changed: the jobs loop looks again (`jobs.rs`).
     pub jobs_wake: Arc<tokio::sync::Notify>,
+    /// The localhost bridge (`bridge.rs`). Its own lock, never taken while
+    /// holding the state lock.
+    pub bridge: Arc<crate::bridge::Bridge>,
 }
 
 /// Strip control and direction-changing characters from a name a peer chose,
@@ -181,6 +184,7 @@ impl Ctx {
             events,
             shelf,
             jobs_wake,
+            bridge: Arc::new(crate::bridge::Bridge::new()),
         };
         Self::refresh_own_name(&mut ctx.lock());
         ctx.refresh_gate();
@@ -258,6 +262,15 @@ impl Ctx {
         }
     }
 
+    /// Save the bridge's local settings.
+    pub(crate) fn save_bridge_bytes(s: &mut State, bytes: &[u8]) {
+        if let Some(store) = s.store.as_mut() {
+            if let Err(e) = store.set_bridge(bytes) {
+                error!(error = %e, "could not save the bridge's settings");
+            }
+        }
+    }
+
     /// Save how to wake the other devices (Pulse).
     pub(crate) fn save_wake_book(s: &mut State, bytes: &[u8]) {
         if let Some(store) = s.store.as_mut() {
@@ -314,7 +327,18 @@ impl Ctx {
     /// clipboard item according to the delivery policy.
     pub fn apply(&self, ops: Vec<Op>) -> ApplyOutcome {
         let now = self.clock.now_ms();
-        let (out, delivery, changed, new_items, item_changes, renamed, received, shelf_changed, jobs_changed) = {
+        let (
+            out,
+            delivery,
+            changed,
+            new_items,
+            item_changes,
+            renamed,
+            received,
+            shelf_changed,
+            jobs_changed,
+            ports_changed,
+        ) = {
             let mut s = self.lock();
             let before = s.log.version_vector();
             let out = s.log.apply_batch(ops, now);
@@ -432,7 +456,13 @@ impl Ctx {
                             | OpKind::JobEnd { .. }
                     )
                 });
-            (out, delivery, changed, new_items, item_changes, renamed, received, shelf, jobs)
+            // The bridge's shares are a function of grants, labels and
+            // membership: judge by what arrived, never by a count (a
+            // revocation can add one operation and prune one; the simulator
+            // found it, docs/bridge-design.md).
+            let ports =
+                changed || fresh.iter().any(|op| matches!(op.kind, OpKind::Grant { .. } | OpKind::PortLabel { .. }));
+            (out, delivery, changed, new_items, item_changes, renamed, received, shelf, jobs, ports)
         };
         if shelf_changed {
             self.shelf_changed();
@@ -460,6 +490,9 @@ impl Ctx {
             self.refresh_gate(); // also tells subscribers that devices changed
         } else if renamed {
             self.emit(Event::DevicesChanged);
+        }
+        if ports_changed && !changed {
+            self.ports_changed(); // a membership change already did, in `refresh_gate`
         }
         ApplyOutcome { applied: out.applied, pull_again: out.gap || out.unknown_author > 0 }
     }
@@ -564,6 +597,12 @@ impl Ctx {
             conn.close(1u32.into(), b"not trusted");
         }
         self.emit(Event::DevicesChanged);
+        // Every membership change ends here, including those made locally
+        // (pairing, joining, revoking), which never pass through `apply`. The
+        // bridge's shares name members, so they are resolved again. (Found by
+        // `bridge_e2e`: after pairing, the inviter refused the new device as
+        // not a member until the next grant arrived.)
+        self.ports_changed();
     }
 
     /// Pin, unpin or delete a history item, as an operation of this device.
@@ -694,7 +733,7 @@ impl Ctx {
             self.absorb_notes(&mut s, &[], true);
             op
         };
-        self.refresh_gate();
+        self.refresh_gate(); // also resolves the bridge's shares again
         Ok(op)
     }
 }

@@ -229,6 +229,23 @@ async fn handle(ctx: &Ctx, quic: &quinn::Endpoint, request: Request) -> Result<R
             net::broadcast(ctx, ctx.grant_set(to, task, allowed)?);
             Reply::Granted
         }
+        Request::Ports => Reply::Ports(ctx.ports_view()),
+        Request::PortShare { port, label, to, confirm } => {
+            net::broadcast_all(ctx, ctx.port_share(port, label, to, confirm)?);
+            Reply::Ports(ctx.ports_view())
+        }
+        Request::PortStop { port } => {
+            net::broadcast_all(ctx, ctx.port_stop(port)?);
+            Reply::Ports(ctx.ports_view())
+        }
+        Request::PortListen { on, port, enabled } => {
+            ctx.port_listen(on, port, enabled);
+            Reply::Ports(ctx.ports_view())
+        }
+        Request::PortReshare { port } => {
+            ctx.port_reshare(port);
+            Reply::Ports(ctx.ports_view())
+        }
         Request::Subscribe => bail!("Subscribe is handled before this point"),
     })
 }

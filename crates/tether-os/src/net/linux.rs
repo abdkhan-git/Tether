@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
-use super::procfs::{parse, ESTABLISHED, LISTEN};
+use super::procfs::{owned, parse, LISTEN};
 use super::Peer;
 
 /// Processes and descriptors looked at, at most, to find a socket's owner.
@@ -18,7 +18,7 @@ pub(super) fn peer(local: SocketAddr, remote: SocketAddr) -> io::Result<Peer> {
     let text = std::fs::read_to_string(table)?;
     let row = parse(&text, local.is_ipv6())
         .into_iter()
-        .find(|r| r.state == ESTABLISHED && r.local == remote && r.remote == local)
+        .find(|r| owned(r.state) && r.local == remote && r.remote == local)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such connection"))?;
     // The kernel names the socket's owner by uid in the table itself.
     let me = std::fs::metadata("/proc/self")?.uid();
