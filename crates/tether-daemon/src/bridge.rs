@@ -57,8 +57,26 @@ const PEEK_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_CLOSE: Duration = Duration::from_secs(60);
 /// Bridged connections from one peer at once (its bridge connection's stream limit).
 const MAX_STREAMS: u32 = 128;
-/// New bridged connections one peer may open per second before it is cut off.
+/// New bridged connections the sharing side takes from one peer: up to
+/// `SHARE_BURST` at once, then `MAX_NEW_PER_SECOND` a second. Past that each
+/// new one is refused as `Busy` and the open ones carry on.
 const MAX_NEW_PER_SECOND: u32 = 32;
+const SHARE_BURST: u32 = 48;
+/// A peer opening this many in one second is misbehaving (an honest one
+/// paces itself under the limit above): its bridge connection is closed.
+const CUT_OFF_PER_SECOND: u32 = 4 * MAX_NEW_PER_SECOND;
+/// The listening side's own pace for new bridged connections to one device:
+/// up to `PACE_BURST` at once, then `PACE_RATE` a second, strictly inside the
+/// sharing side's limit so honest connections are never refused; the gap
+/// (16 at once, 4 a second) absorbs network jitter of over half a second.
+/// Found by measurement: a burst of 48 new connections used to get the whole
+/// bridge connection closed, resetting every open one; and a first, stricter
+/// pace (12 a second) made 20 new connections a second wait 80 ms each.
+const PACE_BURST: u32 = 32;
+const PACE_RATE: u32 = 28;
+/// A local connection that would wait longer than this for its turn is
+/// dropped, so a flood of local connections cannot pile up.
+const PACE_MAX_WAIT: Duration = Duration::from_secs(10);
 /// Copy buffer, each way. Backpressure is QUIC's flow control: nothing is read
 /// from one side faster than the other side accepts it.
 const BUF: usize = 64 << 10;
@@ -104,6 +122,36 @@ struct Inner {
     outgoing: HashMap<DeviceId, Outgoing>,
     /// Bridge connections other devices dialled, by connection.
     incoming: HashMap<usize, (DeviceId, Connection)>,
+    /// The pace of new bridged connections this device opens, per device.
+    pace: HashMap<DeviceId, Pace>,
+}
+
+/// A generic cell rate limiter: each new connection is given a time slot
+/// `1 / rate` after the previous one, and may go up to `burst - 1` slots early.
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    /// When the next slot would be, if nobody had gone early.
+    next: Instant,
+}
+
+impl Pace {
+    fn new(now: Instant) -> Self {
+        Pace { next: now }
+    }
+
+    /// How long a new connection must wait for its slot, or `None` when that
+    /// would be longer than `max_wait` (no slot is taken then).
+    fn slot(&mut self, now: Instant, burst: u32, rate: u32, max_wait: Duration) -> Option<Duration> {
+        let every = Duration::from_secs(1) / rate;
+        let early = every * burst.saturating_sub(1);
+        let next = self.next.max(now);
+        let wait = next.saturating_duration_since(now + early);
+        if wait > max_wait {
+            return None;
+        }
+        self.next = next + every;
+        Some(wait)
+    }
 }
 
 /// One bridged connection, open now.
@@ -491,6 +539,7 @@ impl Ctx {
         let available = self.bridge.unavailable().is_none();
         let missing = {
             let mut b = self.bridge.lock();
+            #[cfg_attr(not(debug_assertions), allow(unused_mut))] // extended in debug builds only
             let mut wanted: BTreeSet<(DeviceId, u16)> = b
                 .shares
                 .shared_with(me)
@@ -579,6 +628,19 @@ impl Ctx {
             warn!(port, "refused a local connection from a program of another user");
             return Ok(());
         }
+        let now = Instant::now();
+        let slot = self.bridge.lock().pace.entry(on).or_insert_with(|| Pace::new(now)).slot(
+            now,
+            PACE_BURST,
+            PACE_RATE,
+            PACE_MAX_WAIT,
+        );
+        let Some(wait) = slot else { bail!("too many new connections to {on} at once; dropped this one") };
+        if !wait.is_zero() {
+            // Not even a zero sleep otherwise: on Windows a timer waits for the
+            // next clock tick (15.6 ms by default), measured as +10 ms a connection.
+            tokio::time::sleep(wait).await;
+        }
         let (conn, active) = self.bridge_conn(on).await?;
         let _active = Active(active);
         let (mut send, mut recv) =
@@ -588,6 +650,8 @@ impl Ctx {
         timeout(HEADER_TIMEOUT, recv.read_exact(&mut answer)).await.map_err(|_| anyhow!("no answer"))??;
         match Answer::from_byte(answer[0]) {
             Some(Answer::Open) => {}
+            // Over the sharing side's pace: nothing the user needs to see.
+            Some(Answer::Busy) => bail!("the other device is busy"),
             other => {
                 let why = match other {
                     Some(Answer::ProgramChanged) => "paused on the other device: another program took the port",
@@ -652,6 +716,8 @@ impl Ctx {
             }
             !(idle || dead)
         });
+        let now = Instant::now();
+        self.bridge.lock().pace.retain(|_, p| p.next > now); // a pace in the past is a fresh one
         for c in closing {
             c.close(0u32.into(), b"idle");
         }
@@ -690,12 +756,21 @@ pub async fn serve_connection(ctx: Ctx, conn: Connection, peer: DeviceId) {
     conn.set_max_concurrent_bi_streams(VarInt::from_u32(MAX_STREAMS));
     let id = conn.stable_id();
     ctx.bridge.lock().incoming.insert(id, (peer, conn.clone()));
-    let mut budget = Budget::new(MAX_NEW_PER_SECOND);
-    while let Ok((send, recv)) = conn.accept_bi().await {
-        if !budget.take() {
-            warn!(%peer, "too many bridged connections at once; closing its bridge connection");
+    let (mut pace, mut cut_off) = (Pace::new(Instant::now()), Budget::new(CUT_OFF_PER_SECOND));
+    while let Ok((mut send, recv)) = conn.accept_bi().await {
+        if !cut_off.take() {
+            warn!(%peer, "far too many bridged connections at once; closing its bridge connection");
             conn.close(2u32.into(), b"rate limited");
             break;
+        }
+        if pace.slot(Instant::now(), SHARE_BURST, MAX_NEW_PER_SECOND, Duration::ZERO).is_none() {
+            debug!(%peer, "too many new bridged connections this second; refused one as busy");
+            drop(recv);
+            tokio::spawn(async move {
+                let _ = send.write_all(&[Answer::Busy as u8]).await;
+                let _ = send.finish();
+            });
+            continue;
         }
         let ctx = ctx.clone();
         tokio::spawn(async move {
@@ -891,6 +966,76 @@ mod tests {
 
     fn gate(trusted: DeviceId) -> tls::SharedGate {
         Arc::new(RwLock::new(Gate { trusted: [trusted].into_iter().collect(), pairing_until: None }))
+    }
+
+    /// When each of `n` connections, all arriving at `now`, would start.
+    fn starts(n: usize) -> Vec<Duration> {
+        let now = Instant::now();
+        let mut pace = Pace::new(now);
+        (0..n).map(|_| pace.slot(now, PACE_BURST, PACE_RATE, PACE_MAX_WAIT).expect("a slot")).collect()
+    }
+
+    #[test]
+    fn the_pace_lets_a_burst_through_then_spaces_the_rest() {
+        let s = starts(40);
+        assert!(s[..PACE_BURST as usize].iter().all(|w| w.is_zero()), "the first {PACE_BURST} go at once");
+        let every = Duration::from_secs(1) / PACE_RATE;
+        assert_eq!(s[PACE_BURST as usize], every);
+        assert_eq!(s[39] - s[38], every);
+    }
+
+    #[test]
+    fn the_sharing_side_takes_every_connection_the_listening_side_paced_even_with_jitter() {
+        // Bursts, pauses and steady streams from local programs, paced by the
+        // listening side, then each delayed by up to 500 ms on the way (so
+        // some arrive bunched up): the sharing side must refuse none.
+        let start = Instant::now();
+        let mut pace = Pace::new(start);
+        let mut sent = Vec::new();
+        let mut arrivals: Vec<(u64, usize)> = vec![(0, 100), (2_000, 5), (2_050, 60), (9_000, 400)];
+        arrivals.extend((0..300).map(|i| (20_000 + i * 30, 1))); // 33 a second for 9 s
+        for (at_ms, n) in arrivals {
+            let now = start + Duration::from_millis(at_ms);
+            for _ in 0..n {
+                if let Some(w) = pace.slot(now, PACE_BURST, PACE_RATE, PACE_MAX_WAIT) {
+                    sent.push(now + w);
+                }
+            }
+        }
+        assert!(sent.len() > 600, "the test pushed the pace: {}", sent.len());
+        // The worst jitter bunches them up: everything sent before `cut` is
+        // 500 ms late and everything after is on time. Try many cuts.
+        for cut in sent.iter().step_by(5) {
+            let mut arrive: Vec<Instant> =
+                sent.iter().map(|t| if t < cut { *t + Duration::from_millis(500) } else { *t }).collect();
+            arrive.sort();
+            let mut sharing = Pace::new(start);
+            let refused = arrive
+                .iter()
+                .filter(|t| sharing.slot(**t, SHARE_BURST, MAX_NEW_PER_SECOND, Duration::ZERO).is_none())
+                .count();
+            assert_eq!(refused, 0, "of {} paced connections, cut at {:?}", arrive.len(), *cut - start);
+        }
+        // And a peer that does not pace itself is refused past the limit.
+        let mut sharing = Pace::new(start);
+        let flood = (0..100).filter(|_| sharing.slot(start, SHARE_BURST, MAX_NEW_PER_SECOND, Duration::ZERO).is_some());
+        assert_eq!(flood.count(), SHARE_BURST as usize);
+    }
+
+    #[test]
+    fn a_connection_that_would_wait_too_long_is_dropped_without_taking_a_slot() {
+        let now = Instant::now();
+        let mut pace = Pace::new(now);
+        let fit = PACE_BURST + PACE_MAX_WAIT.as_secs() as u32 * PACE_RATE;
+        for _ in 0..fit {
+            assert!(pace.slot(now, PACE_BURST, PACE_RATE, PACE_MAX_WAIT).is_some());
+        }
+        let before = pace.next;
+        assert_eq!(pace.slot(now, PACE_BURST, PACE_RATE, PACE_MAX_WAIT), None);
+        assert_eq!(pace.next, before, "a refusal takes no slot");
+        // Once time passes, slots free up again.
+        let later = now + Duration::from_secs(2);
+        assert!(pace.slot(later, PACE_BURST, PACE_RATE, PACE_MAX_WAIT).is_some());
     }
 
     /// A server that, per stream, either never reads past its first byte

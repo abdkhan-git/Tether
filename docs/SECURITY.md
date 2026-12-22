@@ -842,7 +842,7 @@ Residual risk the user should know about: while a job runs its input and output 
   run jobs until their sandboxes are built.
 ```
 
-### Localhost bridge: share a port with your devices (P4, F3; milestones 1 to 4)
+### Localhost bridge: share a port with your devices (P4, F3; milestones 1 to 5, on one machine)
 
 ```
 Feature: a device shares a TCP port on its own loopback with chosen devices (one signed
@@ -889,7 +889,10 @@ Mitigations:
   - Ports below 1024 cannot be shared; control ports (RDP, VNC, WinRM, Docker, browser and
     Node debuggers, adb) need a second "Yes, share it" with the reason shown.
   - The bridge has its own QUIC connection, so its flow control cannot stall sync;
-    bounded streams (128), windows and new connections (32 a second); no content logged.
+    bounded streams (128), windows and new connections (48 at once then 32 a second per
+    peer, more refused one by one as busy, the bridge connection closed past 128 in a
+    second; the listening side paces its own inside that, so a burst from local programs
+    waits instead of resetting the open connections); no content logged.
   - In the app, the seven port commands are granted to the main window only (the palette,
     scratchpad and floating shelf are refused by Tauri's ACL, checked in the release app);
     every port, device id and label is checked in Rust; "Open in browser" takes a share,
@@ -901,7 +904,9 @@ Test or invariant proving the main property: simulator bridge model (a connectio
   (byte for byte to 8 MiB and 16 at once; a peer asking for a port not shared with it
   gets nothing; stop and revoke close connections within milliseconds, also when the
   listening side does not; a different program pauses the share; rebinding gets 421; a
-  forwarded port is not shared on); the clipboard-does-not-wait test with its control
+  forwarded port is not shared on; 64 new connections at once all carried while an open
+  one carries on); the pace's unit tests (an honest pace is never refused, even under
+  500 ms of worst-case jitter; a flood is refused past 48); the clipboard-does-not-wait test with its control
   (0.63 ms beside stalled bridged streams; held past 3 s with them on the sync
   connection); tether-os net tests (the other end found across processes, half-closed
   clients found, wildcard listeners seen, other users' processes told apart); the

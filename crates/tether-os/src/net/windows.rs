@@ -7,6 +7,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, AsRawSocket, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use socket2::{Domain, Protocol, Socket, Type};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR};
@@ -27,6 +28,9 @@ use crate::local::windows::{current_user_sid, token_user_sid};
 /// Times the table is fetched again when it grew between asking its size and
 /// reading it.
 const TABLE_TRIES: usize = 5;
+/// The largest remembered table size (bytes): a hint never makes a fetch
+/// allocate more than this up front (about 40,000 IPv4 rows).
+const MAX_HINT: u32 = 1 << 20;
 /// A connection still owned by its process: established, or closing in either
 /// direction (a client that sent its request and half-closed at once is in
 /// FIN_WAIT by the time it is looked up). Not listening, not TIME_WAIT (whose
@@ -137,9 +141,15 @@ fn process_user(process: &OwnedHandle) -> io::Result<String> {
 /// Every TCP connection (or, with `listeners`, every listening socket) of one
 /// address family, with its owner.
 fn rows(v6: bool, listeners: bool) -> io::Result<Vec<Row>> {
+    // The buffer size that last worked for this table. Starting from it saves
+    // asking the size first: each fetch walks the whole table, and with a few
+    // thousand connections (mostly TIME_WAIT) that is most of a lookup's cost
+    // (measured: 3.4 ms a lookup with two fetches per read, on 2,100 rows).
+    static SIZE_HINT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+    let hint = &SIZE_HINT[usize::from(v6) * 2 + usize::from(listeners)];
     let class = if listeners { TCP_TABLE_OWNER_PID_LISTENER } else { TCP_TABLE_OWNER_PID_CONNECTIONS };
     let family = u32::from(if v6 { AF_INET6 } else { AF_INET });
-    let mut size = 0u32;
+    let mut size = hint.load(Ordering::Relaxed).min(MAX_HINT);
     for _ in 0..TABLE_TRIES {
         // u64 elements: generous alignment for the table's u32 fields.
         let mut buf = vec![0u64; (size as usize).div_ceil(8).max(1)];
@@ -154,6 +164,7 @@ fn rows(v6: bool, listeners: bool) -> io::Result<Vec<Row>> {
         if rc != NO_ERROR {
             return Err(io::Error::from_raw_os_error(rc as i32));
         }
+        hint.store(size, Ordering::Relaxed);
         // SAFETY: `buf` is a live, initialised allocation of `buf.len() * 8` bytes.
         let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 8) };
         let bytes = &bytes[..(have as usize).min(bytes.len())];

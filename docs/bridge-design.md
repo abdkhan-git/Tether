@@ -42,7 +42,7 @@ A second QUIC connection to the peer, used only for bridged streams, opened on f
 
 - **Why separate:** QUIC flow control is per connection. The main connection allows 64 streams with about 4 MiB each and 16 MiB in all, sized for sync messages and Drop chunks. A bridged connection whose reader stalls keeps its stream window full; four of them would fill the main connection's window, and the clipboard would wait. A connection of its own has its own windows and stream limit, so a stall in the bridge cannot touch sync. Datagrams (Pulse, Flow later) stay on the main connection.
 - **Same authentication:** the same endpoint, mutual TLS with pinned device keys, and the same trust gate, with ALPN `tether-bridge/1`. The server checks the ALPN and the peer's trust before accepting any stream; a bridge connection carries no sync messages, and the main connection accepts no bridge streams.
-- **Its limits:** 128 concurrent streams, a 256 KiB window per stream, 8 MiB for the connection, at most 32 new streams a second per peer (past that the connection is closed, as on the main one). 256 KiB per stream still fills a 1 ms LAN at about 250 MB/s and a 5 ms Wi-Fi link at about 50 MB/s.
+- **Its limits:** 128 concurrent streams, a 256 KiB window per stream, 8 MiB for the connection, new streams per peer limited to 48 at once then 32 a second (past that each new one is refused as busy and the open ones carry on; past 128 in one second the connection is closed). The listening side paces its own new connections inside that (32 at once, then 28 a second; one that would wait over 10 s is dropped), so an honest device is never refused (changed in milestone 5: closing the connection on a burst reset every open connection). 256 KiB per stream still fills a 1 ms LAN at about 250 MB/s and a 5 ms Wi-Fi link at about 50 MB/s.
 - **One stream per TCP connection.** The opener writes a 4-byte header `[1 (version), kind, port_hi, port_lo]`, then the bytes. The answer starts with one byte: `OPEN`, or a refusal code (`NotShared`, `ProgramChanged`, `NoListener`, `Busy`), and then the bytes. Header and answer have a 5 s timeout. After that the stream is a pipe: copied both ways with 64 KiB buffers, so **backpressure is QUIC's flow control**: the daemon reads from TCP only as fast as the stream accepts, and from the stream only as fast as TCP accepts.
 - **Closing maps one to one:** a TCP FIN finishes the stream's send side (half-close works, so request-then-shutdown protocols work); a TCP reset, or an error, resets the stream, and a reset stream resets the TCP connection. When the QUIC connection dies (15 s idle timeout, a revoke, the peer going away) every bridged TCP connection is reset. TCP state cannot move to a new link, so the laptop's browser reconnects as it would after a dev server restart. Wi-Fi changes are covered by QUIC's connection migration.
 - **Priority:** bridged streams are below sync on the main connection (they are not on it at all) and compete fairly with Drop's chunks for bandwidth through the two congestion controllers. Measured, not assumed (see "Measurements").
@@ -89,7 +89,7 @@ The Linux and macOS versions are compiled in CI and stay unverified until run on
 | --- | --- |
 | Shares | 32 ports per device; one label (64 bytes) per port |
 | Listening | 32 forwarded ports per device |
-| Bridged connections | 128 per peer at once (the bridge connection's stream limit); 32 new per second per peer |
+| Bridged connections | 128 per peer at once (the bridge connection's stream limit); new ones: the sharing side takes 48 at once then 32 a second per peer (more are refused as busy; over 128 in a second closes the bridge connection); the listening side paces itself at 32 at once then 28 a second, and drops a local connection that would wait over 10 s |
 | Windows | 256 KiB per stream, 8 MiB per bridge connection; 64 KiB copy buffers each way |
 | Timeouts | header and answer 5 s; dial 3 s; HTTP peek 5 s and 8 KiB; bridge connection closed after 60 s unused; no idle limit on a bridged connection itself (dev servers hold WebSockets open) |
 | Withdrawal | open connections re-checked on every log change; closed within 1 s |
@@ -152,6 +152,30 @@ A bridge model in `tether-sim`. Devices share and stop sharing ports with chosen
 ## Measurements
 
 On one machine (two profiles, loopback), stated as such: throughput of one bridged connection and of 8 at once; added latency per request (an HTTP GET through the bridge minus the same GET direct), p50 and p99. Between the two machines with the laptop (waits for it): the same, over Wi-Fi and wired. Nothing goes into the README until measured with hardware and method stated.
+
+**Measured on one machine (2026-12-22).** Intel Core i7-1265U (10 cores, 12 threads), 16 GB, Windows 11 Pro build 26300, on mains power, Balanced power plan. Two release `tetherd` daemons (`--ephemeral --no-mdns`), paired, on loopback QUIC; the services are threads in the test process. Method: `cargo test --release -p tether-daemon --test bridge_e2e measure -- --ignored --nocapture --test-threads 1`; direct and bridged runs alternate so drift hits both. Loopback has no real network cost, so these numbers show the bridge's own overhead, not what a LAN will give.
+
+| | Direct (loopback TCP) | Through the bridge |
+| --- | --- | --- |
+| Download, 1 connection x 256 MiB, median of 5 | 2,138 MB/s | 413 MB/s |
+| Download, 8 connections x 64 MiB at once | 6,307 MB/s | 410 MB/s in total |
+| Upload, 1 connection x 256 MiB | 809 MB/s | 430 MB/s |
+| Upload, 8 connections x 64 MiB at once | 5,181 MB/s | 417 MB/s in total |
+| HTTP GET (1 KiB page), one kept-alive connection, 2,000 requests | p50 24 µs, p99 56 µs | p50 97 µs, p99 278 µs (adds 73 µs, 222 µs) |
+| HTTP GET, a new TCP connection per request, 500 at 20 a second | p50 1.0 ms, p99 1.6 ms | p50 9.3 ms, p99 33.8 ms (adds 8.3 ms, 32.2 ms) |
+| Burst of 48 new connections at once | | 48 of 48 answered (15 of 48 before the fix below) |
+
+MB/s is 10^6 bytes a second. Direct loopback varies a lot from run to run (5 runs of one download: 1,498 to 4,333 MB/s); the bridge varies little (391 to 430).
+
+What the numbers say:
+- **Throughput tops out at about 410 MB/s however many connections,** most likely because every bridged connection to one device shares one QUIC connection, whose encryption and UDP sending run on one thread at a time (not profiled). That is over three times what gigabit Ethernet carries (about 118 MB/s), so on a real network the link, not the bridge, will be the limit. Not measured yet: whether bridged traffic slows Drop's transfers or the other way round (both share the link through their own congestion controllers).
+- **A request on an open connection costs about 0.07 ms more** (0.22 ms at p99): what browsers do with keep-alive.
+- **A new connection costs about 8 ms more (32 ms at p99).** Where it goes (instrumented once, then the instrumentation removed): the two lookups of who holds each end (`loopback_peer`, one on each side) are 2.5 to 5 ms each in the daemons, because each reads the whole TCP table and the table grows during the run (each bridged request leaves about four TIME_WAIT rows for two minutes; 500 to 2,000 rows here); the rest is the stream's round trip. The p99 tail is about one Windows clock tick (15.6 ms) that showed up in whichever stage ran next on the sharing side (the dial, or with a blocking dial, the lookup), so it is scheduling, not one call; not tracked down further.
+- Found and fixed while measuring:
+  - **A burst of new connections reset everything.** 48 at once went over the sharing side's 32 a second, which closed the whole bridge connection: 15 of 48 answered, and every connection already open (a dev server's WebSocket, say) was reset. Now the listening side paces itself inside the sharing side's limit and the sharing side refuses extras one by one (above). Test: `a_burst_of_new_connections_waits_its_turn_and_open_ones_carry_on` (64 at once all answered, an open connection carries on; fails with the pace turned off: 48 of 64); unit tests for the pace, including worst-case jitter of 500 ms (fails when the sharing side's allowance is no bigger than the pace's).
+  - **A zero-length sleep cost 10 ms.** The first pace slept even when there was no wait; on Windows a tokio timer waits for the next clock tick, so every new connection paid about 10 ms (p50 19.7 ms instead of 9.3). The pace now sleeps only when it must.
+  - **A lookup asked the table's size every time.** Each table read was two calls (size, then data); remembering the last size makes it one. A lookup in a tight loop went from 3.4 ms to 1.2 ms (p50, about 2,100 rows; 0.3 to 0.4 ms on 500 rows).
+- Open: a cheaper check that the process found still owns the connection (each lookup reads the table twice: to find the owner, and again after opening the process, so a process id reused in between cannot pass). Checking the process's creation time against the first read would save the second read; it needs its own threat analysis (a connection whose process has exited but which is still listed with that id) before it replaces the re-read.
 
 ## Build order
 
