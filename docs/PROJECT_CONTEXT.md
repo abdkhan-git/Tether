@@ -89,6 +89,7 @@ Not done yet:
 
 - **Localhost bridge (F3), decided with the owner (2026-11-30):** lives on Devices, no tab; the devices that may reach a port are picked per share (all ticked by default); the other device listens on its own localhost automatically while both are online; a share lasts until stopped and pauses itself if a different program takes the port. Design: [bridge-design.md](bridge-design.md).
 - **Compute (F8), decided with the owner (2026-11-30):** all four job types (folder to archive, images, video with ffmpeg, transcription with whisper.cpp), fixed presets defined on the worker; results become shelf items the requesting device fetches at once; it lives on Files and Devices, no tab. Design: [compute-design.md](compute-design.md).
+- **Drive (F12) and Flow (F2), 2026-12-24:** the owner asked for "the best of the best picks", a feature-rich list, and a seamless mouse across devices ("a project like no other"), and left the user-facing choices to Claude. They are recorded under "Decided" in [drive-design.md](drive-design.md) (Files page then File Explorer; devices per share; secrets and programs kept out by default; one cache with Drop; 30 days of versions; read-only first) and [flow-design.md](flow-design.md) (edge crossing with push-through and corner dead zones; consent on the controlled device; local input wins; release within 250 ms; drag files across screens), and stay open to the owner's veto.
 
 ## Build status (2026-11-26)
 
