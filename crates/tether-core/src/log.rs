@@ -322,6 +322,11 @@ impl OpLog {
             {
                 return Err(LocalError::TooLarge)
             }
+            OpKind::DriveShare { name, .. } if name.len() > crate::drive::MAX_SHARE_NAME_BYTES => {
+                return Err(LocalError::NameTooLong)
+            }
+            OpKind::DriveShare { name, .. } if !crate::drive::share_name_ok(name) => return Err(LocalError::TooLarge),
+            OpKind::Desk(desk) if !desk.within_limits() => return Err(LocalError::TooLarge),
             _ => {}
         }
         let me = self.me();
@@ -908,6 +913,58 @@ impl OpLog {
             .into_iter()
             .filter(|(_, (_, label))| !label.is_empty())
             .map(|(k, (_, label))| (k, label.to_string()))
+            .collect()
+    }
+
+    /// Shared folders (F12), as `(author, share) -> (first shared, latest
+    /// name)`, and the set stopped for good. Only effective operations count,
+    /// and only an author's own `DriveStop` stops its share (a share is named
+    /// by its author and id). A `DriveShare` after the stop changes nothing;
+    /// the caller ([`crate::drive::Drives`]) leaves stopped shares out. A
+    /// function of the operations held.
+    #[allow(clippy::type_complexity)]
+    pub fn drive_shares(
+        &self,
+    ) -> (BTreeMap<(DeviceId, crate::drive::ShareId), (Timestamp, String)>, BTreeSet<(DeviceId, crate::drive::ShareId)>)
+    {
+        let mut started: BTreeMap<(DeviceId, crate::drive::ShareId), (OrderKey, Timestamp, String)> = BTreeMap::new();
+        let mut stopped = BTreeSet::new();
+        for op in self.all_ops().filter(|op| self.is_effective(op)) {
+            match &op.kind {
+                OpKind::DriveShare { share, name } => {
+                    let key = (op.ts, op.device, op.seq);
+                    let slot = started.entry((op.device, *share)).or_insert((key, op.ts, name.clone()));
+                    slot.1 = slot.1.min(op.ts);
+                    if key > slot.0 {
+                        (slot.0, slot.2) = (key, name.clone());
+                    }
+                }
+                OpKind::DriveStop { share } => {
+                    stopped.insert((op.device, *share));
+                }
+                _ => {}
+            }
+        }
+        (started.into_iter().map(|(k, (_, since, name))| (k, (since, name))).collect(), stopped)
+    }
+
+    /// Every active member's desk (F2 Flow): its latest effective `Desk`,
+    /// by (HLC time, device, seq). A function of the operations held.
+    pub fn desks(&self) -> BTreeMap<DeviceId, crate::flow::Desk> {
+        let mut latest: BTreeMap<DeviceId, (OrderKey, &crate::flow::Desk)> = BTreeMap::new();
+        for op in self.all_ops().filter(|op| self.is_effective(op)) {
+            if let OpKind::Desk(desk) = &op.kind {
+                let key = (op.ts, op.device, op.seq);
+                let slot = latest.entry(op.device).or_insert((key, desk));
+                if key > slot.0 {
+                    *slot = (key, desk);
+                }
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|(device, _)| self.trust.is_active(*device))
+            .map(|(device, (_, desk))| (device, desk.clone()))
             .collect()
     }
 

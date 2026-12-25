@@ -45,6 +45,9 @@ pub fn op_size(op: &Op) -> usize {
             | OpKind::JobCancel { .. }
             | OpKind::JobEnd { .. } => 0,
             OpKind::PortLabel { label, .. } => label.len(),
+            OpKind::DriveShare { name, .. } => name.len(),
+            OpKind::DriveStop { .. } => 0,
+            OpKind::Desk(desk) => desk.screens.len() * 32 + desk.links.len() * 64,
         }
 }
 
@@ -87,5 +90,8 @@ pub fn op_within_limits(op: &Op) -> bool {
                     && label.len() <= crate::bridge::MAX_LABEL_BYTES
                     && crate::bridge::clean_label(label) == *label
             }
+            OpKind::DriveShare { name, .. } => crate::drive::share_name_ok(name),
+            OpKind::DriveStop { .. } => true,
+            OpKind::Desk(desk) => desk.within_limits(),
         }
 }

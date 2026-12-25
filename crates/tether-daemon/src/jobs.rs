@@ -360,7 +360,7 @@ impl Ctx {
             .into_iter()
             .filter_map(|(on, to, cap)| match cap {
                 Capability::TasksRun(task) => Some((on, to, task)),
-                Capability::PortsConnect(_) => None,
+                Capability::PortsConnect(_) | Capability::FilesRead(_) | Capability::InputControl => None,
             })
             .collect()
     }

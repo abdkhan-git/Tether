@@ -16,6 +16,8 @@ use tether_core::{DeviceId, DeviceKey, ItemId, NoteRef, Op, OpKind, OpLog, Times
 
 mod bridge;
 mod compute;
+mod drive;
+mod flow;
 pub mod transfer;
 
 /// Chunk transfers simulated per seed (see `transfer`).
@@ -114,6 +116,36 @@ pub struct Report {
     pub bridge_accepted: usize,
     pub bridge_refused: usize,
     pub bridge_withdrawn: usize,
+    /// Drive: shares made, grants changed, shares stopped, new heads
+    /// published; heads accepted, refused as old or forged; blobs served,
+    /// requests refused, poisoned answers refused.
+    pub drive_shares: usize,
+    pub drive_grants: usize,
+    pub drive_stops: usize,
+    pub drive_published: usize,
+    pub drive_heads: usize,
+    pub drive_old_heads: usize,
+    pub drive_forged_heads: usize,
+    pub drive_served: usize,
+    pub drive_refused: usize,
+    pub drive_poisoned: usize,
+    /// Flow: desks signed, grants changed; sessions asked for, accepted,
+    /// refused, ended; inputs injected; local takeovers; sessions lost to
+    /// silence; controller crashes; attacks.
+    pub flow_desks: usize,
+    pub flow_grants: usize,
+    pub flow_enters: usize,
+    pub flow_accepted: usize,
+    pub flow_refused: usize,
+    pub flow_ends: usize,
+    pub flow_injected: usize,
+    pub flow_takeovers: usize,
+    pub flow_silent: usize,
+    pub flow_crashes: usize,
+    pub flow_attacks: usize,
+    pub flow_races: usize,
+    pub flow_contests: usize,
+    pub flow_withdrawn: usize,
     pub revoked: bool,
     /// `None` when every invariant held.
     pub failure: Option<String>,
@@ -187,6 +219,8 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
     let mut marks: Vec<Op> = Vec::new();
     let mut jobs = compute::Oracle::default();
     let mut ports = bridge::Bridge::default();
+    let mut drive = drive::Drive::new(n, seed);
+    let mut flow = flow::Flow::new(&devices, &mut rng);
 
     for step in 0..cfg.steps {
         now += 1 + rng.below(50);
@@ -344,6 +378,16 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
                 report.failure = Some(format!("step {step}: {failure}"));
                 return report;
             }
+        } else if (68..76).contains(&roll) {
+            if let Err(failure) = drive::step(&mut devices, &mut drive, &mut marks, &mut report, now, &mut rng) {
+                report.failure = Some(format!("step {step}: {failure}"));
+                return report;
+            }
+        } else if (76..82).contains(&roll) {
+            if let Err(failure) = flow::step(&mut devices, &mut flow, &mut marks, &mut report, now, &mut rng) {
+                report.failure = Some(format!("step {step}: {failure}"));
+                return report;
+            }
         } else {
             let from = rng.below(n as u64) as usize;
             let to = (from + 1 + rng.below(n as u64 - 1) as usize) % n;
@@ -383,6 +427,14 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
         report.failure = Some(format!("after healing: {failure}"));
         return report;
     }
+    if let Err(failure) = drive::converge(&devices, &mut drive, &mut report, &mut rng) {
+        report.failure = Some(format!("after healing: {failure}"));
+        return report;
+    }
+    if let Err(failure) = flow::converge(&devices, &mut flow, &mut report, &mut rng) {
+        report.failure = Some(format!("after healing: {failure}"));
+        return report;
+    }
 
     report.failure = check_local_invariants(&devices)
         .or_else(|| check_convergence(&devices))
@@ -390,7 +442,9 @@ pub fn run(seed: u64, cfg: &Config) -> Report {
         .or_else(|| check_notes(&devices, &marks))
         .or_else(|| check_shelf(&devices, &marks, now))
         .or_else(|| compute::check(&devices, &marks))
-        .or_else(|| bridge::check(&devices, &marks));
+        .or_else(|| bridge::check(&devices, &marks))
+        .or_else(|| drive::check(&devices, &drive))
+        .or_else(|| flow::check(&devices, &flow));
     for i in 0..TRANSFERS {
         if report.failure.is_some() {
             break;
@@ -618,9 +672,21 @@ fn attack(devices: &mut [Device], attacker: &DeviceKey, now: u64, rng: &mut Rng)
         // its ports, signed by the attacker. Honest devices never grant to
         // themselves, and never write FORGED.
         8 => {
-            let kind = match rng.below(3) {
+            // Stopping one of the member's real shares: if it stuck,
+            // `drive::check` would find the share gone.
+            let real = devices[victim].log.drive_shares().0.into_keys().find(|(on, _)| *on == author_id);
+            let share = tether_core::drive::ShareId([0xF0; 16]);
+            let kind = match rng.below(8) {
+                6 => OpKind::Grant { to: author_id, cap: Capability::InputControl, allowed: true },
+                7 => OpKind::Desk(forged_desk()),
+                5 => match real {
+                    Some((_, share)) => OpKind::DriveStop { share },
+                    None => return,
+                },
                 0 => OpKind::Grant { to: author_id, cap: Capability::TasksRun(TaskKind::Video), allowed: true },
                 1 => OpKind::Grant { to: author_id, cap: Capability::PortsConnect(3000), allowed: true },
+                2 => OpKind::Grant { to: author_id, cap: Capability::FilesRead(share), allowed: true },
+                3 => OpKind::DriveShare { share, name: FORGED.into() },
                 _ => OpKind::PortLabel { port: 3000, label: FORGED.into() },
             };
             let mut op = Op::sign(attacker, next, ts, kind);
@@ -688,6 +754,16 @@ fn attack(devices: &mut [Device], attacker: &DeviceKey, now: u64, rng: &mut Rng)
     apply_to(&mut devices[victim], vec![forged], t);
 }
 
+/// A desk the adversary signs in a member's name. No honest device ever
+/// signs a screen with this id.
+fn forged_desk() -> tether_core::flow::Desk {
+    let px = (1920, 1080);
+    tether_core::flow::Desk {
+        screens: vec![tether_core::flow::Screen { id: 0xF0_F0F0, px, mm: (0, 0), scale: 100, primary: true }],
+        links: vec![],
+    }
+}
+
 fn holds_forgery(log: &OpLog) -> bool {
     log.all_ops().any(|op| match &op.kind {
         OpKind::ClipboardText(t) => t == FORGED,
@@ -701,6 +777,10 @@ fn holds_forgery(log: &OpLog) -> bool {
         OpKind::JobEnd { outcome, .. } => *outcome == Outcome::Failed(FailCode::BadOutput),
         OpKind::Grant { to, .. } => *to == op.device,
         OpKind::PortLabel { label, .. } => label == FORGED,
+        OpKind::DriveShare { name, .. } => name == FORGED,
+        // A forged stop would end a share early; `drive::check` would catch it.
+        OpKind::DriveStop { .. } => false,
+        OpKind::Desk(desk) => *desk == forged_desk(),
         OpKind::JobSubmit { .. } | OpKind::JobCancel { .. } => false,
         OpKind::DeviceRevoked { .. }
         | OpKind::Pin { .. }
@@ -1065,9 +1145,38 @@ mod tests {
         let (mut port_grants, mut labels, mut accepted, mut refused_conns, mut withdrawn) = (0, 0, 0, 0, 0);
         let (mut submitted, mut started, mut refused, mut cancels, mut grants, mut meddles, mut crashes) =
             (0, 0, 0, 0, 0, 0, 0);
+        let mut drive = [0usize; 9];
+        let mut flow = [0usize; 10];
         for seed in 0..300 {
             let report = run(seed, &cfg);
             assert!(report.failure.is_none(), "seed {seed} failed: {:?}", report.failure);
+            for (sum, n) in drive.iter_mut().zip([
+                report.drive_shares,
+                report.drive_grants,
+                report.drive_stops,
+                report.drive_published,
+                report.drive_heads,
+                report.drive_old_heads,
+                report.drive_forged_heads,
+                report.drive_refused,
+                report.drive_poisoned,
+            ]) {
+                *sum += n;
+            }
+            for (sum, n) in flow.iter_mut().zip([
+                report.flow_desks,
+                report.flow_grants,
+                report.flow_enters,
+                report.flow_accepted,
+                report.flow_refused,
+                report.flow_injected,
+                report.flow_takeovers,
+                report.flow_withdrawn,
+                report.flow_races,
+                report.flow_contests,
+            ]) {
+                *sum += n;
+            }
             port_grants += report.port_grants;
             labels += report.port_labels;
             accepted += report.bridge_accepted;
@@ -1110,6 +1219,39 @@ mod tests {
             // 6,184 grants, 860 labels, 515 accepted, 1,309 refused, 63 withdrawn when written.
             port_grants > 3_000 && labels > 400 && accepted > 300 && refused_conns > 700 && withdrawn > 35,
             "the bridge must be exercised: {port_grants} grants, {labels} labels, {accepted} accepted, {refused_conns} refused, {withdrawn} closed on withdrawal"
+        );
+        // Shares, grants, stops, new heads, heads accepted, old, forged,
+        // requests refused, poisoned answers: 618, 347, 36, 526, 959, 45, 148,
+        // 20, 951 when written.
+        let [shares, dgrants, stops, published, heads, old, forged_heads, drefused, poisoned] = drive;
+        assert!(
+            shares > 300
+                && dgrants > 170
+                && stops > 15
+                && published > 250
+                && heads > 450
+                && old > 20
+                && forged_heads > 70
+                && drefused > 8
+                && poisoned > 450,
+            "drive must be exercised: {drive:?}"
+        );
+        // Desks, grants, sessions asked, accepted, refused, inputs injected,
+        // local takeovers, grants withdrawn mid-session, races, takeover
+        // attempts: 1206, 1288, 1331, 410, 923, 1109, 114, 67, 1171, 135 when written.
+        let [desks, fgrants, enters, faccepted, frefused, injected, takeovers, fwithdrawn, races, contests] = flow;
+        assert!(
+            desks > 600
+                && fgrants > 600
+                && enters > 650
+                && faccepted > 200
+                && frefused > 450
+                && injected > 550
+                && takeovers > 50
+                && fwithdrawn > 30
+                && races > 550
+                && contests > 65,
+            "flow must be exercised: {flow:?}"
         );
         // Restarts depend on the random stream, which every new feature shifts
         // (94 in 300 seeds after Compute was added; over 100 before).

@@ -88,6 +88,19 @@ pub enum OpKind {
     /// `(author, port)` wins. The label must already be clean
     /// ([`crate::bridge::clean_label`]); an empty one clears it.
     PortLabel { port: u16, label: String },
+    /// Share one of **the author's own** folders (F12 Drive). The share is
+    /// named by its author and `share`, a random id; `name` is the folder's
+    /// own name only, never its path, and must already be safe
+    /// ([`crate::drive::share_name_ok`]). A later `DriveShare` for the same
+    /// share renames it. Who may read it is decided by grants alone.
+    DriveShare { share: crate::drive::ShareId, name: String },
+    /// Stop sharing one of the author's folders, for good: its id is never in
+    /// force again, whatever comes after.
+    DriveStop { share: crate::drive::ShareId },
+    /// This device's screens and where it placed its neighbours (F2 Flow,
+    /// [`crate::flow::desk`]); the latest per author counts. A crossing
+    /// happens only along a link both devices' desks hold.
+    Desk(crate::flow::Desk),
 }
 
 /// A note, named by the `(device, seq)` of the `NoteCreate` that made it.

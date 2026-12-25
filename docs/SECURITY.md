@@ -72,6 +72,7 @@ A device can do only what its peers have granted it. Grants are operations in th
 | `files.send` | Send files (they land in a quarantine folder and never open on their own) | On after pairing | Over a size threshold |
 | `input.control` | Drive this device's keyboard and mouse | **Off** | Yes, on first use each session; a visible indicator while active; a local hotkey ends it at once |
 | `ports.connect` | Reach ports this device has explicitly shared | **Off** | Sharing a port is a local action on this device |
+| `files.read` | Read one folder this device shared (its tree, previous versions and bytes), per share and per device | **Off** | Sharing a folder, and ticking the devices that may read it, are local actions on this device (F12 Drive; core in `tether_core::drive`) |
 | `tasks.run` | Run tasks this device has **defined locally** (never arbitrary commands) | **Off** | Yes, per task, with an "always allow" option the user can revoke |
 | `search.query` | Query this device's local index | Off | No (read-only, results filtered by sensitivity) |
 | `agent.read` / `agent.act` | Let an AI assistant read context or request actions | **Off** | `agent.act` always needs a human confirmation |

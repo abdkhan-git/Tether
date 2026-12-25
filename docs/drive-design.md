@@ -43,7 +43,7 @@ Capability::FilesRead(ShareId)                            // joins TasksRun(Task
 OpKind::Grant { to, cap: FilesRead(share), allowed }      // existing op, about its author only
 ```
 
-- A share is owned by its author. `drive::shares(log)` resolves every share: it was started by `DriveShare` and not ended by a `DriveStop` from the same author, and its author is an active member. `drive::may_read(log, share, peer)` is the pure access check the daemon runs on every request and the simulator judges against an oracle.
+- A share is owned by its author and named by **(author, ShareId)**, never by the id alone, so no device can take over another's share by signing a `DriveShare` with the same id. `Drives::from_log(log)` resolves every share: it was started by `DriveShare` and not ended by a `DriveStop` from the same author, and its author is an active member. `Drives::may_read(on, share, peer)` is the pure access check the daemon runs on every request and the simulator judges against what the sharing device itself signed.
 - **The local path never leaves the sharing device.** Peers see "Projects", never `C:\Users\abd\Clients\Acme\Projects`.
 
 ### Outside the log: signed heads
@@ -56,7 +56,7 @@ SignedHead { head, sig: Ed25519 by the share's author }
 ```
 
 - **Why not in the log:** a head changes whenever a file is saved. In the log, a day of editing would add thousands of operations that every device keeps forever. A signed head gets the log's guarantees (authenticity and order) without its permanence: devices exchange the newest head they hold on connect and whenever it changes, and any device may pass on a head it holds. The signature keeps a relaying device from forging one.
-- **Rollback protection:** `version` strictly increases. Each device stores the highest version it has accepted per share (sealed) and refuses anything lower. Equal versions with different roots mean the author signed two heads at once, which an honest device never does (the counter is persisted before signing): the receiver keeps the first, stops accepting heads for that share, and reports it.
+- **Rollback protection:** `version` strictly increases. Each device stores the highest version it has accepted per share, with that head's root (sealed), and refuses anything lower. The floor outlives the head: a device that loses access drops the head and keeps the floor, and when access comes back it takes the head at the floor again only if the root matches. Equal versions with different roots mean the author signed two heads at once, which an honest device never does (the counter is persisted before signing): the receiver keeps the first, stops accepting heads for that share (the freeze also outlives losing access), and reports it.
 - **Freshness:** a receiver shows how old its head is ("updated 3 min ago, Desktop offline"). A withheld head cannot be hidden from the user.
 - Publishing is debounced: at most one new head per share per second, sent only after the tree it names is complete.
 
@@ -198,6 +198,15 @@ On one machine first (two profiles), stated as such; between the two machines wh
 7. **Read-write:** proposals, conflict copies, `files.write`, the no-lost-update invariant.
 
 The laptop run (two machines, the measurements between them) happens whenever the laptop is at hand.
+
+### As built: milestone 1 (2026-12-24)
+
+- `tether_core::drive` holds `ShareId`, `Share`, `Drives` (shares and grants resolved from the log, `may_read`, `may_hold`), `Head`, `SignedHead` (domain `tether/drive-head/v1`) and `Heads` (offer, floors with roots, freezes, `forget_unreadable`). `OpKind::DriveShare` / `DriveStop` and `Capability::FilesRead` are at the end of their enums; `OpLog::drive_shares` counts only effective operations and only an author's own stop.
+- `drive::tree`: content-addressed nodes (`Page` of sorted entries, `Index` of child pages, split where a name's hash hits 1 in 512) and file manifests (inline up to 4 KiB, otherwise chunk refs), every blob decoded only after its hash and limits check. `Replica` keeps the blobs of a share with a completeness set, so `want` and `settle` walk only what is not yet complete; `diff` walks only unequal hashes; `retain` drops old versions. Property tests: a diff carries one tree into the other, and a replica filled step by step equals one built at once.
+- `drive::rules`: blocked places (drive roots, system folders, home itself, any folder holding one), left-out files (secrets and private keys, clutter, temporary, hidden), the programs rule, and a gitignore subset with bounds.
+- Simulator (`tether-sim/src/drive.rs`): devices share, tick and untick, stop, change files and publish; heads travel between devices; trees are fetched from the sharing device or any copy, with a bad device answering first at random; the adversary replays, forges and tampers with heads, poisons blobs and probes. Checked at every serve (against the sharing device's own signed operations), every accepted head (genuinely signed, never lower), and at the end (shares and readers equal an oracle; readers hold the latest head and a complete, equal tree; everyone else holds nothing). Mutation checks, 300 seeds each, all caught: `may_read` ignoring grants (208 seeds failed), heads allowed to go back (22), head signatures unchecked (101), blob hashes unchecked (200), stops ignored (30), lost access keeping heads (8).
+- Found by the simulator: a device given access again before the author published anything new refused the current head as old (seed 9924). Fixed with the floor's root, above.
+- Not yet: a share's 30-day previous versions in the serving rule (the sharing device keeps every version's blobs in the model), and a cap on heads received per peer per second (milestone 2, in the daemon).
 
 ## Out of scope for the first version
 

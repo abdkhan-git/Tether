@@ -252,13 +252,19 @@ pub enum Capability {
     /// bridge (F3, [`crate::bridge`]). Only ports from
     /// [`crate::bridge::MIN_PORT`] up; any other is out of limits.
     PortsConnect(u16),
+    /// Read this device's shared folder with this id (F12 Drive,
+    /// [`crate::drive`]): its tree, previous versions and bytes.
+    FilesRead(crate::drive::ShareId),
+    /// Use this device's keyboard and mouse (F2 Flow, [`crate::flow`]):
+    /// the most powerful capability, given by "Always allow" on this device.
+    InputControl,
 }
 
 impl Capability {
     /// Within limits: a port grant must name a shareable port.
     pub fn within_limits(self) -> bool {
         match self {
-            Capability::TasksRun(_) => true,
+            Capability::TasksRun(_) | Capability::FilesRead(_) | Capability::InputControl => true,
             Capability::PortsConnect(port) => crate::bridge::shareable(port),
         }
     }
